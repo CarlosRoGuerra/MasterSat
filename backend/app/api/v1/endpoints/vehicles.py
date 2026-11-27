@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 from calendar import monthrange as _monthrange
+from collections import Counter
 from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from uuid import uuid4
@@ -192,6 +193,52 @@ def create_item(
         )
     db.refresh(obj)
     return obj
+
+
+def _texto_limpo(value: str | None) -> str:
+    return ' '.join(str(value).split()) if value else ''
+
+
+@router.get('/brand-model-options')
+def brand_model_options(
+    db: Session = Depends(get_db),
+    _: object = Depends(require_roles(*VIEW_ROLES)),
+):
+    """Marcas e modelos já cadastrados, para sugerir enquanto se digita.
+
+    Só sugere: o campo continua aceitando texto livre. Agrupa sem diferenciar
+    maiúsculas e espaços, mostra a grafia mais usada e ordena pelos mais
+    frequentes.
+    """
+    rows = db.execute(
+        select(Vehicle.brand, Vehicle.model, func.count())
+        .where(Vehicle.is_deleted.is_(False), or_(Vehicle.brand.is_not(None), Vehicle.model.is_not(None)))
+        .group_by(Vehicle.brand, Vehicle.model)
+    ).all()
+    marcas: dict[str, Counter] = {}
+    modelos: dict[tuple[str, str], Counter] = {}
+    for brand, model, total in rows:
+        marca, modelo = _texto_limpo(brand), _texto_limpo(model)
+        if marca:
+            marcas.setdefault(marca.casefold(), Counter())[marca] += total
+        if modelo:
+            modelos.setdefault((marca.casefold(), modelo.casefold()), Counter())[modelo] += total
+
+    def mais_usada(grafias: Counter) -> tuple[str, int]:
+        nome = sorted(grafias.items(), key=lambda item: (-item[1], item[0]))[0][0]
+        return nome, sum(grafias.values())
+
+    def ordem(item: dict) -> tuple[int, str]:
+        return -item['total'], item['nome'].casefold()
+
+    nomes_marca = {chave: mais_usada(grafias)[0] for chave, grafias in marcas.items()}
+    lista_marcas = [{'nome': nome, 'total': total} for nome, total in map(mais_usada, marcas.values())]
+    lista_modelos = []
+    for (chave_marca, _), grafias in modelos.items():
+        nome, total = mais_usada(grafias)
+        # Modelo sem marca no cadastro sai com marca None (sugerido para qualquer marca).
+        lista_modelos.append({'marca': nomes_marca.get(chave_marca), 'nome': nome, 'total': total})
+    return {'marcas': sorted(lista_marcas, key=ordem), 'modelos': sorted(lista_modelos, key=ordem)}
 
 
 @router.get('/{item_id}', response_model=VehicleOut)

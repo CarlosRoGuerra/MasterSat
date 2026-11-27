@@ -18,6 +18,7 @@ from app.models.tracker import Tracker
 from app.models.vehicle import Vehicle
 from app.schemas.contract import ContractCreate, ContractOut, ContractUpdate
 from app.services.financial import cancel_open_billings_for_contract, charge_item_effective_billing_count
+from app.services.dia_vencimento import sugerir_dia_vencimento
 
 router = APIRouter()
 
@@ -226,7 +227,12 @@ def create_item(payload: ContractCreate, db: Session = Depends(get_db), _: objec
     data = payload.model_dump()
     data['interveniente_client_id'] = validate_interveniente(db, payload.client_id, payload.interveniente_client_id)
     if not data.get('billing_day'):
-        data['billing_day'] = payload.start_date.day if payload.start_date.day <= 28 else 28
+        # Em branco: o mesmo dia do cadastro do cliente ou dos outros contratos
+        # dele (ver dia_vencimento), como no vínculo pela tela de rastreador.
+        # Só sem nenhum histórico vale o dia do início (limitado a 28).
+        data['billing_day'] = sugerir_dia_vencimento(db, payload.client_id, payload.vehicle_id)['dia'] or (
+            payload.start_date.day if payload.start_date.day <= 28 else 28
+        )
     obj = Contract(**data)
     db.add(obj)
     db.commit()

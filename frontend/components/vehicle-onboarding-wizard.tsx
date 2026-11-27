@@ -5,7 +5,10 @@ import { Check, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ClientAutocomplete } from '@/components/ui/client-autocomplete';
 import { TrackerAutocomplete } from '@/components/ui/tracker-autocomplete';
-import { BillingDayInput } from '@/components/ui/billing-day-input';
+import { SuggestionInput } from '@/components/ui/suggestion-input';
+import { DiaVencimentoCampo } from '@/components/dia-vencimento-campo';
+import { useDiaVencimentoSugerido } from '@/lib/dia-vencimento';
+import { useMarcasModelos } from '@/lib/marcas-modelos';
 import { CarneTrackingModal, useCarneTracking } from '@/components/carne-tracking-modal';
 import { useSicrediDisponivel } from '@/lib/use-sicredi-disponivel';
 import { CarneCanalChoice, type CarneCanal } from '@/components/carne-canal-choice';
@@ -177,6 +180,10 @@ export function VehicleOnboardingWizard({ open, token, clients, onComplete, onCl
   // Persisted after step 1
   const [vehicle, setVehicle] = useState<{ id: number; plate: string; brand?: string | null; model?: string | null } | null>(null);
 
+  // Marca e modelo já cadastrados, sugeridos enquanto se digita.
+  const { marcas, modelosDa } = useMarcasModelos(token, open);
+  const modelosSugeridos = useMemo(() => modelosDa(vf.brand), [modelosDa, vf.brand]);
+
   // Step 2 — tracker
   const [tf, setTf] = useState({ tracker_id: '', start_date: new Date().toISOString().slice(0, 10), install_location: '' });
   const [trackerImei, setTrackerImei] = useState('');
@@ -184,6 +191,16 @@ export function VehicleOnboardingWizard({ open, token, clients, onComplete, onCl
   // Step 3 — plan + billing
   const [pf, setPf] = useState({ plan_id: '', payment_method: 'boleto', billing_day: '', billing_mode: 'recorrente' as 'recorrente' | 'carne', num_parcelas: '12', carne_canal: 'ailos' as CarneCanal });
   const [selectedProductIds, setSelectedProductIds] = useState<number[]>([]);
+
+  // Dia de vencimento: o do cadastro do cliente ou, sem ele, o dos outros
+  // contratos do cliente. Antes vinha só do cadastro (da lista carregada na
+  // tela) e a maioria dos clientes migrados do SGR não tem dia no cadastro.
+  const diaVencimento = useDiaVencimentoSugerido(token, open ? vehicle?.id : null);
+  useEffect(() => {
+    const dia = diaVencimento.sugestao?.dia;
+    // Não sobrescreve um dia já digitado.
+    if (dia) setPf(prev => (prev.billing_day ? prev : { ...prev, billing_day: String(dia) }));
+  }, [diaVencimento.sugestao]);
 
   // Ao escolher pagamento em carnê, a confirmação abre o acompanhamento de
   // registro na Ailos (mesma tela usada em Financeiro) em vez de só criar as
@@ -311,9 +328,6 @@ export function VehicleOnboardingWizard({ open, token, clients, onComplete, onCl
           return apiFetch(`/vehicles/${saved.id}/documents`, { method: 'POST', body }, token);
         }));
       }
-
-      const client = clients.find(c => c.id === Number(vf.client_id));
-      if (client?.billing_day) setPf(prev => ({ ...prev, billing_day: String(client.billing_day) }));
 
       setVehicle(saved);
       setStep(2);
@@ -672,20 +686,24 @@ export function VehicleOnboardingWizard({ open, token, clients, onComplete, onCl
                   </div>
                   <div>
                     <label className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-200">Marca</label>
-                    <input
+                    <SuggestionInput
                       className={fieldClass}
                       placeholder="Ex.: Toyota"
+                      ariaLabel="Marca"
                       value={vf.brand}
-                      onChange={e => setVf(prev => ({ ...prev, brand: e.target.value }))}
+                      options={marcas}
+                      onChange={v => setVf(prev => ({ ...prev, brand: v }))}
                     />
                   </div>
                   <div>
                     <label className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-200">Modelo</label>
-                    <input
+                    <SuggestionInput
                       className={fieldClass}
                       placeholder="Ex.: Corolla"
+                      ariaLabel="Modelo"
                       value={vf.model}
-                      onChange={e => setVf(prev => ({ ...prev, model: e.target.value }))}
+                      options={modelosSugeridos}
+                      onChange={v => setVf(prev => ({ ...prev, model: v }))}
                     />
                   </div>
                   <div className="grid grid-cols-2 gap-3">
@@ -1125,34 +1143,12 @@ export function VehicleOnboardingWizard({ open, token, clients, onComplete, onCl
 
 
                   {/* Billing day */}
-                  <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 dark:border-slate-700 dark:bg-slate-900/50">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">Dia do vencimento</p>
-                        {pf.billing_day ? (
-                          <p className="mt-1 text-base font-bold text-slate-900 dark:text-white">
-                            Todo dia{' '}
-                            <span className="text-brand-700 dark:text-brand-300">{pf.billing_day}</span>
-                          </p>
-                        ) : (
-                          <p className="mt-1 text-sm text-amber-600 dark:text-amber-400">
-                            Não configurado no cadastro do cliente
-                          </p>
-                        )}
-                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                          Definido no cadastro do cliente · unifica todos os veículos
-                        </p>
-                      </div>
-                      <div className="shrink-0">
-                        <BillingDayInput
-                          value={pf.billing_day}
-                          onChange={v => setPf(prev => ({ ...prev, billing_day: v }))}
-                          placeholder="Dia"
-                          className="w-24 text-center"
-                        />
-                      </div>
-                    </div>
-                  </div>
+                  <DiaVencimentoCampo
+                    value={pf.billing_day}
+                    onChange={v => setPf(prev => ({ ...prev, billing_day: v }))}
+                    sugestao={diaVencimento.sugestao}
+                    buscando={diaVencimento.buscando}
+                  />
 
                   {/* Additional services */}
                   {serviceProducts.length > 0 && (

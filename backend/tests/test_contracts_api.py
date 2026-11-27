@@ -148,6 +148,25 @@ class TestCreateContrato:
         assert r.status_code == 200
         assert r.json()["billing_day"] == 5
 
+    def test_blank_billing_day_follows_client_record(self, http, db, cliente, plan):
+        # Cadastro do cliente com dia: o contrato novo herda, não o dia do início.
+        cliente.billing_day = 7
+        db.commit()
+        r = http.post(PREFIX + "/", json=self._payload(cliente.id, plan.id, "2025-06-20"))
+        assert r.status_code == 200
+        assert r.json()["billing_day"] == 7
+
+    def test_blank_billing_day_follows_other_active_contracts(self, http, db, cliente, plan):
+        # Caso real (cliente migrado do SGR): cadastro sem dia, 19 contratos no
+        # dia 10. Veículo novo pelo assistente saía com o dia da instalação.
+        from app.models.contract import Contract
+        db.add(Contract(client_id=cliente.id, plan_id=plan.id, start_date=date(2025, 1, 10),
+                        status="ativo", billing_day=10))
+        db.commit()
+        r = http.post(PREFIX + "/", json=self._payload(cliente.id, plan.id, "2026-11-27"))
+        assert r.status_code == 200
+        assert r.json()["billing_day"] == 10
+
     def test_generates_billings_by_default(self, http, db, cliente, plan):
         from app.models.billing import Billing
         r = http.post(PREFIX + "/", json=self._payload(cliente.id, plan.id, billing_cycles=3))

@@ -73,6 +73,57 @@ describe('Local de instalação no cadastro de veículo', () => {
     expect(screen.getByRole('textbox', { name: 'Local de instalação' })).toHaveValue('');
   });
 
+  it('sugere marca e modelo já cadastrados ao digitar', async () => {
+    const original = api.fetch.getMockImplementation()!;
+    api.fetch.mockImplementation(async (path: string, options: RequestInit = {}) => {
+      if (path === '/vehicles/brand-model-options') return {
+        marcas: [{ nome: 'YAMAHA', total: 3 }, { nome: 'HONDA', total: 1 }],
+        modelos: [{ marca: 'YAMAHA', nome: 'XTZ 250 LANDER', total: 2 }, { marca: 'HONDA', nome: 'CG 160', total: 1 }],
+      };
+      return original(path, options);
+    });
+    const user = userEvent.setup();
+    render(<VehicleOnboardingWizard {...props()} />);
+    await user.type(screen.getByRole('combobox', { name: 'Marca' }), 'y');
+    await user.click(await screen.findByRole('option', { name: 'YAMAHA' }));
+    const modelo = screen.getByRole('combobox', { name: 'Modelo' });
+    await user.type(modelo, 'c');
+    // Modelo de outra marca não aparece para YAMAHA.
+    expect(screen.queryByRole('option', { name: 'CG 160' })).not.toBeInTheDocument();
+    await user.clear(modelo);
+    await user.type(modelo, 'x');
+    await user.click(screen.getByRole('option', { name: 'XTZ 250 LANDER' }));
+    await user.type(screen.getByPlaceholderText('ABC1D23'), 'SYX6E75');
+    await user.click(screen.getByRole('button', { name: 'Cadastrar e avançar →' }));
+    await screen.findByText('Vincular equipamento de rastreamento');
+    const call = api.fetch.mock.calls.find(([path]) => path === '/vehicles')!;
+    expect(JSON.parse(call[1].body)).toMatchObject({ brand: 'YAMAHA', model: 'XTZ 250 LANDER' });
+  });
+
+  it('cliente sem dia no cadastro: usa o dia dos outros contratos e envia no contrato', async () => {
+    const original = api.fetch.getMockImplementation()!;
+    api.fetch.mockImplementation(async (path: string, options: RequestInit = {}) => {
+      if (path === '/trackers/billing-day-suggestion?vehicle_id=7') {
+        return { dia: 10, origem: 'contrato_ativo', contrato_id: 243, alternativas: [] };
+      }
+      if (path === '/plans') return [{ id: 5, name: 'Plano de teste', price: 64.99, billing_interval_months: 1 }];
+      if (path === '/contracts') return { id: 8 };
+      return original(path, options);
+    });
+    render(<VehicleOnboardingWizard {...props()} />);
+    const user = await openEquipmentStep();
+    await user.click(screen.getByPlaceholderText('Buscar por IMEI, marca ou modelo…'));
+    await user.click(await screen.findByRole('button', { name: '866557080235742' }));
+    await user.click(screen.getByRole('button', { name: 'Vincular e avançar →' }));
+    await user.click(await screen.findByRole('button', { name: /Plano de teste/ }));
+    expect(await screen.findByText(/Igual aos outros contratos do cliente \(#243\)/)).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Dia do vencimento' })).toHaveValue('10');
+    expect(screen.queryByText(/Não configurado no cadastro do cliente/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Confirmar contratação ✓' }));
+    const call = api.fetch.mock.calls.find(([path]) => path === '/contracts')!;
+    expect(JSON.parse(call[1].body)).toMatchObject({ vehicle_id: 7, billing_day: 10 });
+  });
+
   it('cria as parcelas uma única vez e mantém Sicredi ao repetir um registro de carnê', async () => {
     const original = api.fetch.getMockImplementation()!;
     api.fetch.mockImplementation(async (path: string, options: RequestInit = {}) => {

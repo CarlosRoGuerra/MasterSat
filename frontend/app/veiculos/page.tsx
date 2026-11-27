@@ -11,7 +11,10 @@ import { StatCard } from '@/components/ui/stat-card';
 import { SectionHeader } from '@/components/ui/section-header';
 import { Badge, statusVariant, statusLabel } from '@/components/ui/badge';
 import { ClientAutocomplete } from '@/components/ui/client-autocomplete';
-import { BillingDayInput } from '@/components/ui/billing-day-input';
+import { SuggestionInput } from '@/components/ui/suggestion-input';
+import { DiaVencimentoCampo } from '@/components/dia-vencimento-campo';
+import { useDiaVencimentoSugerido, type DiaSugerido } from '@/lib/dia-vencimento';
+import { useMarcasModelos } from '@/lib/marcas-modelos';
 import { useDebouncedValue, useEffectSkipFirst } from '@/lib/use-debounced-value';
 import { Table, TableHead, Th, TableBody, Tr, Td } from '@/components/ui/table';
 import { EmptyState, TableSkeleton } from '@/components/ui/empty-state';
@@ -321,6 +324,8 @@ function LinkTrackerForm({
   onCancel,
   linking,
   fieldClass,
+  diaSugerido,
+  buscandoDia,
 }: {
   stockTrackers: TrackerOption[];
   plans: PlanOption[];
@@ -338,6 +343,8 @@ function LinkTrackerForm({
   onCancel: () => void;
   linking: boolean;
   fieldClass: string;
+  diaSugerido: DiaSugerido | null;
+  buscandoDia: boolean;
 }) {
   const set = (key: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     onChange({ ...form, [key]: e.target.value });
@@ -481,32 +488,13 @@ function LinkTrackerForm({
             <option value="outro">Outro banco (emissão manual)</option>
           </select>
         </FormField>
-        <p className="mb-3 mt-3 text-xs font-bold uppercase tracking-widest text-slate-500 dark:text-slate-600">Dia do vencimento</p>
-        <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 dark:border-slate-700 dark:bg-slate-900/50">
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              {form.billing_day ? (
-                <p className="text-base font-bold text-slate-900 dark:text-white">
-                  Todo dia <span className="text-brand-700 dark:text-brand-300">{form.billing_day}</span>
-                </p>
-              ) : (
-                <p className="text-sm text-amber-600 dark:text-amber-400">
-                  Não configurado no cadastro do cliente
-                </p>
-              )}
-              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                Definido no cadastro do cliente · unifica todos os veículos
-              </p>
-            </div>
-            <div className="shrink-0">
-              <BillingDayInput
-                value={form.billing_day}
-                onChange={(v) => onChange({ ...form, billing_day: v })}
-                placeholder="Dia"
-                className="w-24 text-center"
-              />
-            </div>
-          </div>
+        <div className="mt-3">
+          <DiaVencimentoCampo
+            value={form.billing_day}
+            onChange={(v) => onChange({ ...form, billing_day: v })}
+            sugestao={diaSugerido}
+            buscando={buscandoDia}
+          />
         </div>
       </div>
 
@@ -672,6 +660,19 @@ function VeiculosPageInner() {
     interveniente_client_id: '',
     bank: 'ailos',
   });
+  // Dia de vencimento do vínculo: consultado no servidor (cadastro do cliente
+  // ou outros contratos dele), não na lista de clientes carregada na tela.
+  const diaVencimento = useDiaVencimentoSugerido(
+    token, (trackerViewOpen || linkTrackerOpen) ? selectedVehicle?.id : null,
+  );
+  useEffect(() => {
+    const dia = diaVencimento.sugestao?.dia;
+    // Não sobrescreve um dia já digitado.
+    if (dia) setLinkForm((p) => (p.billing_day ? p : { ...p, billing_day: String(dia) }));
+  }, [diaVencimento.sugestao]);
+  // Marca e modelo já cadastrados, sugeridos no modal de cadastro/edição.
+  const { marcas, modelosDa } = useMarcasModelos(token, modalOpen);
+  const modelosSugeridos = useMemo(() => modelosDa(form.brand), [modelosDa, form.brand]);
   const [linking, setLinking] = useState(false);
   // Troca de rastreador instalado (substitui o equipamento, mantendo contrato/veículo)
   const [swapTrackerOpen, setSwapTrackerOpen] = useState(false);
@@ -841,16 +842,12 @@ function VeiculosPageInner() {
       : [],
   );
 
-  function _billingDayFromClient(vehicleClientId: number): string {
-    const c = clients.find((cl) => cl.id === vehicleClientId);
-    return c?.billing_day ? String(c.billing_day) : '';
-  }
-
   async function openTrackerView(vehicle: Vehicle) {
     setSelectedVehicle(vehicle);
     setTrackerViewOpen(true);
-    // Pré-popula billing_day do cliente assim que abre o modal
-    setLinkForm((p) => ({ ...p, billing_day: _billingDayFromClient(vehicle.client_id) }));
+    // Limpa o dia do veículo anterior; o sugerido para este chega por
+    // useDiaVencimentoSugerido assim que o modal abre.
+    setLinkForm((p) => ({ ...p, billing_day: '' }));
     if (token) {
       const [trackers, plansData] = await Promise.all([
         apiFetchList<TrackerOption>(`/trackers?vehicle_id=${vehicle.id}&limit=20`, {}, token).catch(() => []),
@@ -886,7 +883,7 @@ function VeiculosPageInner() {
   function openLinkFromTrackerView() {
     setTrackerViewOpen(false);
     loadStockTrackers();
-    // billing_day já foi populado no openTrackerView — mantém o valor
+    // billing_day já veio da sugestão ao abrir o modal do veículo — mantém o valor
     setLinkTrackerOpen(true);
   }
 
@@ -1653,7 +1650,12 @@ function VeiculosPageInner() {
                   </div>
                 )}
                 {canEdit && (
-                  <Button onClick={() => { loadStockTrackers(); setLinkTrackerOpen(true); }} className="gap-2 w-full justify-center">
+                  <Button onClick={() => {
+                    loadStockTrackers();
+                    // Sem o dia de outro veículo aberto antes; o deste vem da sugestão.
+                    setLinkForm((p) => ({ ...p, billing_day: '' }));
+                    setLinkTrackerOpen(true);
+                  }} className="gap-2 w-full justify-center">
                     + Vincular rastreador
                   </Button>
                 )}
@@ -1730,6 +1732,8 @@ function VeiculosPageInner() {
           onCancel={() => { setLinkTrackerOpen(false); setSelectedProductIds([]); }}
           linking={linking}
           fieldClass={fieldClass}
+          diaSugerido={diaVencimento.sugestao}
+          buscandoDia={diaVencimento.buscando}
         />
       </Modal>
 
@@ -2003,8 +2007,8 @@ function VeiculosPageInner() {
             </label>
             <input className={fieldClass} placeholder="Chassi" value={form.chassis} onChange={(e) => setForm((prev) => ({ ...prev, chassis: formatChassis(e.target.value) }))} />
             <input className={fieldClass} placeholder="Renavam" value={form.renavam} onChange={(e) => setForm((prev) => ({ ...prev, renavam: formatRenavam(e.target.value) }))} />
-            <input className={fieldClass} placeholder="Marca" value={form.brand} onChange={(e) => setForm((prev) => ({ ...prev, brand: e.target.value }))} />
-            <input className={fieldClass} placeholder="Modelo" value={form.model} onChange={(e) => setForm((prev) => ({ ...prev, model: e.target.value }))} />
+            <SuggestionInput className={fieldClass} placeholder="Marca" ariaLabel="Marca" value={form.brand} options={marcas} onChange={(v) => setForm((prev) => ({ ...prev, brand: v }))} />
+            <SuggestionInput className={fieldClass} placeholder="Modelo" ariaLabel="Modelo" value={form.model} options={modelosSugeridos} onChange={(v) => setForm((prev) => ({ ...prev, model: v }))} />
             <div className="grid grid-cols-2 gap-4"><input className={fieldClass} placeholder="Ano fabricação" value={form.manufacture_year} onChange={(e) => setForm((prev) => ({ ...prev, manufacture_year: onlyDigits(e.target.value).slice(0, 4) }))} /><input className={fieldClass} placeholder="Ano modelo" value={form.model_year} onChange={(e) => setForm((prev) => ({ ...prev, model_year: onlyDigits(e.target.value).slice(0, 4) }))} /></div>
             <select className={fieldClass} value={form.type} onChange={(e) => setForm((prev) => ({ ...prev, type: e.target.value }))}><option value="">Tipo de veículo</option>{typeOptions.map((option) => <option key={option} value={option}>{option}</option>)}</select>
             <select className={fieldClass} value={form.fuel_type} onChange={(e) => setForm((prev) => ({ ...prev, fuel_type: e.target.value }))}><option value="">Combustível</option>{fuelOptions.map((option) => <option key={option} value={option}>{option}</option>)}</select>

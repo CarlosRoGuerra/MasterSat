@@ -18,6 +18,7 @@ import { ExportButton } from '@/components/ui/export-button';
 import { ClientAutocomplete } from '@/components/ui/client-autocomplete';
 import { BillingDayInput, erroDiaVencimento } from '@/components/ui/billing-day-input';
 import { useDebouncedValue, useEffectSkipFirst } from '@/lib/use-debounced-value';
+import { origemDia, type DiaSugerido } from '@/lib/dia-vencimento';
 import { apiFetch, apiFetchAll, apiFetchList } from '@/lib/api';
 import { onlyDigits, formatCpfCnpj, formatDate, pricePeriodSuffix } from '@/lib/format';
 import { useAuthGuard } from '@/lib/use-auth-guard';
@@ -103,19 +104,6 @@ type TrackerFormState = {
   link_billing_day: string;
   link_payment_method: string;
 };
-
-type DiaSugerido = {
-  dia: number | null;
-  origem: 'cliente' | 'contrato_ativo' | 'contrato_anterior' | null;
-  contrato_id: number | null;
-  alternativas: number[];
-};
-
-function origemDia(s: DiaSugerido) {
-  if (s.origem === 'cliente') return 'herdado do cadastro do cliente';
-  if (s.origem === 'contrato_ativo') return `herdado do contrato #${s.contrato_id}`;
-  return `herdado do contrato anterior #${s.contrato_id}`;
-}
 
 const initialForm: TrackerFormState = {
   imei: '',
