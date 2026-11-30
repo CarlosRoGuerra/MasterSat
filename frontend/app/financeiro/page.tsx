@@ -25,7 +25,7 @@ import { CarneCanalChoice, type CarneCanal } from '@/components/carne-canal-choi
 import { API_URL, apiFetch, apiFetchList, apiFetchResponse } from '@/lib/api';
 import { loadChargeLinks, type ChargeLinks } from '@/lib/financeiro-charge-links';
 import { entregarArquivo, nomeArquivoCliente } from '@/lib/arquivo';
-import { podeEmitirNfse, precisaConsultarNfse } from '@/lib/nfse';
+import { estadoAposFalhaNaEmissao, podeEmitirNfse, precisaConsultarNfse } from '@/lib/nfse';
 import { enviarBoletoEmail, enviarBoletoWhats } from '@/lib/boleto-mensagem';
 import { cobrancaCompativelComBanco, chaveCarne, nomeBancoBoleto, type BancoBoleto } from '@/lib/banco-boleto';
 import { processarBoletosSelecionados, separarBoletosPorRegistro, type AcaoLoteBoleto } from '@/lib/boleto-lote';
@@ -1785,8 +1785,12 @@ export default function FinanceiroPage() {
       );
     } catch (err) {
       setError(parseError(err));
-      setNfse({ billing_id: selectedBilling.id, status: 'desconhecido',
-        erro_mensagem: 'A resposta da emissão não foi confirmada. Consulte o resultado.' });
+      // A recusa fiscal também vem como erro HTTP: vale o estado gravado.
+      setNfse(await estadoAposFalhaNaEmissao(
+        () => apiFetch<Nfse>(`/nfse/${selectedBilling.id}`, {}, token),
+        { billing_id: selectedBilling.id, status: 'desconhecido',
+          erro_mensagem: 'A resposta da emissão não foi confirmada. Consulte o resultado.' },
+      ));
     } finally { setNfseLoading(false); }
   }
 

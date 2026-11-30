@@ -374,3 +374,31 @@ def test_baixar_danfse_connection_error_raises_nfse_api_error(monkeypatch):
         mock_requests.get.side_effect = real_requests.ConnectionError('refused')
         with pytest.raises(nf.NfseApiError, match='Falha ao baixar o DANFSE'):
             nf.baixar_danfse('chave-teste')
+
+
+def test_dhemi_recua_para_nao_passar_do_relogio_da_sefin(monkeypatch):
+    """E0008 em 30/11/2026: o relógio da Sefin estava ~8 s atrás do nosso."""
+    from app.services.nfse_nacional import _TZ_BRASILIA, _instante_emissao
+    import datetime as dt
+    monkeypatch.setattr(settings, 'nfse_nac_dhemi_recuo_segundos', 60)
+    agora = dt.datetime(2026, 11, 30, 10, 32, 55, 931760, tzinfo=_TZ_BRASILIA)
+    assert _instante_emissao(agora) == dt.datetime(2026, 11, 30, 10, 31, 55, tzinfo=_TZ_BRASILIA)
+
+
+def test_dhemi_nunca_recua_para_o_dia_anterior(monkeypatch):
+    """dCompet é a data do dhEmi: o recuo não pode trocar o dia (nem o mês)."""
+    from app.services.nfse_nacional import _TZ_BRASILIA, _instante_emissao
+    import datetime as dt
+    monkeypatch.setattr(settings, 'nfse_nac_dhemi_recuo_segundos', 60)
+    virada = dt.datetime(2026, 12, 1, 0, 0, 20, tzinfo=_TZ_BRASILIA)
+    assert _instante_emissao(virada) == dt.datetime(2026, 12, 1, 0, 0, 0, tzinfo=_TZ_BRASILIA)
+
+
+def test_dps_sai_com_dhemi_no_passado_e_competencia_do_mesmo_dia(monkeypatch):
+    import datetime as dt
+    monkeypatch.setattr(settings, 'nfse_nac_dhemi_recuo_segundos', 60)
+    antes = dt.datetime.now(dt.timezone.utc)
+    inf = _q(montar_dps(_billing(), _client(), '20'), 'infDPS')
+    dh_emi = dt.datetime.fromisoformat(_q(inf, 'dhEmi').text)
+    assert dh_emi <= antes - dt.timedelta(seconds=50) or dh_emi.time() == dt.time(0, 0)
+    assert _q(inf, 'dCompet').text == _q(inf, 'dhEmi').text[:10]

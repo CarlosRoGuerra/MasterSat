@@ -261,3 +261,29 @@ def test_joinville_resposta_duplicidade_exige_consultar_rps(db, monkeypatch, fis
         municipal.emitir_nfse(db, b, c)
     assert municipal.emitir_nfse(db, b, c).status == 'desconhecido'
     assert calls == ['POST']
+
+
+def test_consultar_rejeicao_nao_vira_desconhecido_e_libera_reemissao(db, monkeypatch, fiscal):
+    """30/11/2026: a Sefin recusou (E0008) e o operador clicou em "Consultar
+    desfecho"; o 404 da consulta rebaixava a recusa a "desconhecido" e travava
+    a reemissão. Recusa estruturada não tem o que consultar."""
+    b, c = fiscal
+    e0008 = {'erros': [{'Codigo': 'E0008', 'Descricao': 'A data de emissão da DPS não pode ser '
+                        'posterior à data do seu processamento.'}]}
+    monkeypatch.setattr(nacional, '_post', lambda *args, **kwargs: resposta(400, **e0008))
+    with pytest.raises(nacional.NfseApiError):
+        nacional.emitir_nfse(db, b, c)
+    nota = db.query(NfseNota).one()
+    assert (nota.status, nota.erro_tipo) == ('erro', 'rejeicao')
+
+    def nao_consulta(*args, **kwargs):
+        raise AssertionError('recusa estruturada não deve consultar a Sefin')
+
+    monkeypatch.setattr(nacional.requests, 'get', nao_consulta)
+    nota = nfse_provider.consultar_nfse(db, nota)
+    assert (nota.status, nota.erro_tipo) == ('erro', 'rejeicao')
+    assert 'E0008' in (nota.xml_retorno or '')
+
+    monkeypatch.setattr(nacional, '_post', lambda *args, **kwargs: resposta(nfseXmlGZipB64=nacional._compactar(xml_nota())))
+    nota = nacional.emitir_nfse(db, b, c)
+    assert nota.status == 'emitida' and nota.tentativa_numero == 2

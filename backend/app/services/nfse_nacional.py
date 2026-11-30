@@ -87,6 +87,19 @@ _SCHEMA_DIR = Path(__file__).parent / 'schemas' / 'nfse_nacional'
 _TZ_BRASILIA = dt.timezone(dt.timedelta(hours=-3))
 
 
+def _instante_emissao(agora: dt.datetime | None = None) -> dt.datetime:
+    """dhEmi da DPS: alguns segundos no passado, sem sair do dia de hoje.
+
+    A Sefin recusa com E0008 ("data de emissão posterior à data do seu
+    processamento") quando o relógio dela está atrás do nosso — visto em
+    30/11/2026 com ~8 s de diferença e o nosso relógio sincronizado. dCompet é a
+    data deste mesmo instante, então o recuo nunca pode cruzar a meia-noite.
+    """
+    agora = (agora or dt.datetime.now(_TZ_BRASILIA)).replace(microsecond=0)
+    recuado = agora - dt.timedelta(seconds=max(0, settings.nfse_nac_dhemi_recuo_segundos))
+    return max(recuado, agora.replace(hour=0, minute=0, second=0))
+
+
 class NfseError(Exception):
     """Erro de configuração/estado — nada foi enviado à Sefin Nacional."""
 
@@ -303,7 +316,7 @@ def montar_dps(billing: Billing, client: Client, numero_dps: str,
     """
     tp_amb, _ = _ambiente()
     validar_cadastro_tomador(client)
-    agora = dt.datetime.now(_TZ_BRASILIA)
+    agora = _instante_emissao()
 
     dps = etree.Element(f'{{{NS_NFSE}}}DPS', nsmap={None: NS_NFSE})
     dps.set('versao', '1.01')
@@ -556,7 +569,7 @@ def emitir_nfse(db: Session, billing: Billing, client: Client,
         raise NfseError('Cliente configurado para NÃO emitir nota fiscal.')
     # ``competencia`` segue na assinatura (interface comum com o provedor
     # municipal e lotes antigos), mas a nota usa sempre a data da emissão.
-    competencia = dt.datetime.now(_TZ_BRASILIA).date()
+    competencia = _instante_emissao().date()
     descricao = _norm(discriminacao if discriminacao is not None else
                       billing.title or settings.nfse_discriminacao_padrao, 2000)
     codigo = _only_digits(cod_trib_nacional) or settings.nfse_nac_cod_trib_nacional
@@ -650,6 +663,11 @@ def _dados_nfse(xml_nfse: str, corpo: dict, ambiente: str | None) -> dict:
 def consultar(db: Session, nota: NfseNota) -> NfseNota:
     """Reconcilia a identidade DPS original. 404 nunca autoriza reenvio automático."""
     if nota.status == 'emitida':
+        return nota
+    if nota.status == 'erro' and nota.erro_tipo in nfse_emissao.ERROS_REPROCESSAVEIS:
+        # Rejeição fiscal estruturada ou falha antes do envio: a DPS não existe
+        # na Sefin, e o 404 da consulta só confirmaria isso. Consultar aqui
+        # rebaixava a recusa a "desconhecido" e travava a reemissão (30/11/2026).
         return nota
     token = nfse_emissao.reservar_consulta(db, nota)
     if token is None:

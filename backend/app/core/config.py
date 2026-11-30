@@ -238,6 +238,10 @@ class Settings(BaseSettings):
     # municipal antigo.
     nfse_nac_serie: str = '40000'
     nfse_nac_ver_aplic: str = 'MasterSat-1.0'
+    # Recuo do dhEmi em relação ao relógio do servidor. A Sefin recusa com E0008
+    # a DPS cuja emissão seja posterior ao relógio DELA, e em 30/11/2026 ele
+    # estava ~8 s atrasado (o nosso estava certo). Nunca recua para o dia anterior.
+    nfse_nac_dhemi_recuo_segundos: int = 60
     # opSimpNac: 1=Não optante, 2=Optante MEI, 3=Optante ME/EPP
     nfse_nac_op_simples_nacional: str = '3'
     # regApTribSN (só quando opSimpNac=3): 1=Federais e municipal pelo SN,
