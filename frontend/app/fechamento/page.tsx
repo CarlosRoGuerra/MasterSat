@@ -506,6 +506,8 @@ export default function FechamentoPage() {
   async function downloadXlsx() {
     if (!token) return;
     const params = closureParams();
+    // O Excel segue a tela: já geradas só com "Mostrar já geradas" marcado.
+    if (showAlready) params.set('incluir_ja_gerados', 'true');
     try {
       const resp = await fetch(`${API_URL}/billing-closure/simulate/xlsx?${params}`, {
         headers: { Authorization: `Bearer ${token}` },

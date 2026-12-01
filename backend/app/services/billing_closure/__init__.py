@@ -5,7 +5,7 @@ from calendar import monthrange
 from datetime import date, datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import String, and_, cast, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
 from app.core.timezone import hoje
@@ -33,6 +33,7 @@ from app.services.billing_closure.recurring import (
     _validate_locked_contract_for_closure,
 )
 from app.services.billing_closure.shared import _lock_competencia, clientes_da_forma
+from app.services.competencia import competencia_do_rotulo
 from app.services.billing_closure.uninstall_fees import (
     _due_date_for_uninstall_event,
     _pending_uninstall_events_for_month,
@@ -68,7 +69,37 @@ def _has_existing_billing(db: Session, contract_id: int, period_label: str) -> b
     # usada por /billings/parcelar (ver app.services.financial) para a
     # direção oposta — carnê não pode ser gerado por cima de um mês que o
     # fechamento já cobrou.
-    return bool(existing_recurring_periods(db, contract_id, [period_label]))
+    if existing_recurring_periods(db, contract_id, [period_label]):
+        return True
+    return _boleto_sgr_cobre_o_mes(db, contract_id, period_label)
+
+
+def _boleto_sgr_cobre_o_mes(db: Session, contract_id: int, period_label: str) -> bool:
+    """Boleto importado do SGR que vence no mês já cobre o mês do contrato.
+
+    No SGR a etiqueta do boleto é o mês do SERVIÇO, e ele vence no mês
+    seguinte (ex.: "11/2026" vencendo em 21/12); no MasterSat a etiqueta é o
+    mês do vencimento. Pela etiqueta, dezembro parecia descoberto e o
+    fechamento "Todos" oferecia uma mensalidade POR CIMA do boleto do SGR —
+    caso dos carnês migrados (contratos 283, 539 e 142 em 12/2026). Vale só
+    para boleto do SGR não cancelado; os do próprio MasterSat seguem pela
+    etiqueta.
+    """
+    inicio = competencia_do_rotulo(period_label)
+    if inicio is None or not contract_id:
+        return False
+    return db.scalar(
+        select(Billing.id).where(
+            Billing.contract_id == contract_id,
+            Billing.sgr_payload.is_not(None),
+            # None gravado explicitamente vira o JSON "null", que não é NULL.
+            cast(Billing.sgr_payload, String) != 'null',
+            Billing.is_deleted.is_(False),
+            Billing.status != BillingStatus.CANCELED,
+            Billing.due_date >= inicio,
+            Billing.due_date < add_months(inicio, 1),
+        ).limit(1)
+    ) is not None
 
 
 # ---------------------------------------------------------------------------

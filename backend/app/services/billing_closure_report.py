@@ -365,8 +365,13 @@ def _resumo_geral(simulation: dict, itens: list[dict],
     return linhas
 
 
-def _linhas_planilha(simulation: dict) -> list[list]:
+def _linhas_planilha(simulation: dict, incluir_ja_gerados: bool = False) -> list[list]:
     """Uma linha por cobrança do fechamento, todas no mesmo formato.
+
+    Por padrão só entra o que este fechamento vai gerar, como na tela: o
+    cliente reclamou (01/12/2026) que o "Todos" trazia os carnês e as
+    mensalidades já gerados. Com "Mostrar já geradas" marcado na tela, o
+    Excel também os inclui, com "Já gerado" na Situação.
 
     Mensalidade, pró-rata, serviço (embutido na 1ª cobrança ou avulso) e taxa
     de desinstalação ficam lado a lado, como o cliente vê no boleto único.
@@ -381,6 +386,8 @@ def _linhas_planilha(simulation: dict) -> list[list]:
                 or entrada.get('client_name') or '')
 
     for it in simulation.get('items') or []:
+        if it.get('already_generated') and not incluir_ja_gerados:
+            continue
         situacao = 'Já gerado' if it.get('already_generated') else 'A gerar'
         base = [_responsavel(it), it.get('client_name') or '', it.get('vehicle_plate') or '']
         descricao = it.get('plan_name') or 'Mensalidade'
@@ -424,14 +431,14 @@ def _linhas_planilha(simulation: dict) -> list[list]:
     return linhas
 
 
-def generate_closure_xlsx(simulation: dict) -> BytesIO:
+def generate_closure_xlsx(simulation: dict, *, incluir_ja_gerados: bool = False) -> BytesIO:
     """
     Prévia do fechamento em Excel: UMA aba, uma linha por cobrança.
 
     Pedido do cliente (01/12/2026): mensalidades e serviços unificados na mesma
     aba, sem separar em Resumo/Contratos/Movimentação. Colunas para filtrar,
-    ordenar e somar; o total no fim é fórmula e bate com o TOTAL GERAL da
-    prévia anterior (inclui as já geradas, marcadas em "Situação").
+    ordenar e somar; o total no fim é fórmula e bate com o total da tela
+    (sem as já geradas, a menos que `incluir_ja_gerados`).
     """
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
@@ -459,7 +466,8 @@ def generate_closure_xlsx(simulation: dict) -> BytesIO:
     ws.title = 'Fechamento'
     ws['A1'] = titulo
     ws['A1'].font = Font(name=FONTE, bold=True, size=13)
-    ws['A2'] = f'Gerado em {agora():%d/%m/%Y %H:%M}'
+    ws['A2'] = (f'Gerado em {agora():%d/%m/%Y %H:%M} · '
+                + ('inclui cobranças já geradas' if incluir_ja_gerados else 'somente o que este fechamento vai gerar'))
     ws['A2'].font = Font(name=FONTE, size=9, color='64748B')
 
     for ci, nome in enumerate(colunas, 1):
@@ -469,7 +477,7 @@ def generate_closure_xlsx(simulation: dict) -> BytesIO:
         cell.alignment = Alignment(horizontal='center')
     ws.freeze_panes = ws.cell(CABECALHO + 1, 1)
 
-    linhas = _linhas_planilha(simulation)
+    linhas = _linhas_planilha(simulation, incluir_ja_gerados)
     texto = Font(name=FONTE)
     for ri, valores in enumerate(linhas, CABECALHO + 1):
         for ci, val in enumerate(valores, 1):

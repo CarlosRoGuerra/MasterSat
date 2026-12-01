@@ -262,6 +262,7 @@ def simulate_xlsx(
     client_id: int | None = None,
     forma_cobranca: str | None = _FORMA_COBRANCA,
     carne_installments: int | None = Query(default=None, ge=2, le=60, description="Parcelas mensais do carne Sicredi"),
+    incluir_ja_gerados: bool = Query(default=False, description='Inclui as cobranças já geradas ("Mostrar já geradas" na tela)'),
     db: Session = Depends(get_db),
     _: object = Depends(require_roles(*ALLOWED_ROLES)),
 ):
@@ -272,7 +273,7 @@ def simulate_xlsx(
         simulation = _simulate_for_month(db, ref, activity_month, filter_type, client_id, forma_cobranca, carne_installments)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    xlsx_buffer = generate_closure_xlsx(simulation)
+    xlsx_buffer = generate_closure_xlsx(simulation, incluir_ja_gerados=incluir_ja_gerados)
     filename = f'fechamento-{service_month or reference_month}.xlsx'
     return StreamingResponse(
         xlsx_buffer,
