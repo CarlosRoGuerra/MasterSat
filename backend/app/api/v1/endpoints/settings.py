@@ -13,7 +13,7 @@ import re
 import smtplib
 
 from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -171,6 +171,59 @@ def put_mensagens(
             db, exc, _SETTING_INTEGRITY_MESSAGES, sqlite_columns=_SETTING_SQLITE_CONSTRAINTS,
         )
     return _load(db)
+
+
+# ── NFS-e: texto da discriminação ───────────────────────────────────────────
+# Pedido de 01/12/2026: o operador digitava este texto a cada lote. Fica salvo
+# aqui; {MES_REFERENTE} vira o mês do serviço (o fechamento escolhido na tela).
+NFSE_DISCRIMINACAO_CHAVE = 'nfse_discriminacao'
+NFSE_DISCRIMINACAO_PADRAO = (
+    'MENSALIDADE REFERENTE AO MÊS {MES_REFERENTE} DETALHAMENTO CONSTA NA FATURA (BOLETO)'
+)
+
+
+class NfseTextoPayload(BaseModel):
+    # 2000 é o limite que a emissão já aplica à discriminação da nota.
+    nfse_discriminacao: str = Field(max_length=2000)
+
+
+def _nfse_texto(db: Session) -> dict[str, str]:
+    row = db.query(SystemSetting).filter(SystemSetting.key == NFSE_DISCRIMINACAO_CHAVE).first()
+    texto = row.value if row and row.value.strip() else NFSE_DISCRIMINACAO_PADRAO
+    return {'nfse_discriminacao': texto, 'padrao': NFSE_DISCRIMINACAO_PADRAO}
+
+
+@router.get('/nfse')
+def get_nfse_texto(
+    db: Session = Depends(get_db),
+    _: object = Depends(require_roles(UserRole.ADMIN, UserRole.FINANCIAL)),
+):
+    return _nfse_texto(db)
+
+
+@router.put('/nfse')
+def put_nfse_texto(
+    payload: NfseTextoPayload,
+    db: Session = Depends(get_db),
+    _: object = Depends(require_roles(UserRole.ADMIN)),
+):
+    texto = payload.nfse_discriminacao.strip()
+    row = db.query(SystemSetting).filter(SystemSetting.key == NFSE_DISCRIMINACAO_CHAVE).first()
+    if not texto:
+        # Campo apagado = volta ao texto padrão.
+        if row:
+            db.delete(row)
+    elif row:
+        row.value = texto
+    else:
+        db.add(SystemSetting(key=NFSE_DISCRIMINACAO_CHAVE, value=texto))
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        raise_integrity_conflict(
+            db, exc, _SETTING_INTEGRITY_MESSAGES, sqlite_columns=_SETTING_SQLITE_CONSTRAINTS,
+        )
+    return _nfse_texto(db)
 
 
 # ── E-mail (SMTP) ────────────────────────────────────────────────────────────

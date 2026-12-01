@@ -18,6 +18,7 @@ import { ErrorBanner } from '@/components/ui/error-banner';
 import { DonutChart } from '@/components/ui/donut-chart';
 import { Pagination } from '@/components/ui/pagination';
 import { apiFetch, apiFetchResponse } from '@/lib/api';
+import { mesReferenteNfse, textoDiscriminacaoNfse } from '@/lib/nfse-discriminacao';
 import { entregarArquivo } from '@/lib/arquivo';
 import { precisaConsultarNfse } from '@/lib/nfse';
 import { useAuthGuard } from '@/lib/use-auth-guard';
@@ -241,6 +242,10 @@ export default function NotasFiscaisPage() {
   const emissaoEmAndamento = useRef(false);
   const [codigoServico, setCodigoServico] = useState(CODIGOS_SERVICO[0].codigo);
   const [discriminacao, setDiscriminacao] = useState('');
+  // Texto salvo em Configurações; preenche o campo com o mês do fechamento
+  // até o operador editar à mão.
+  const [modeloDiscriminacao, setModeloDiscriminacao] = useState<string | null>(null);
+  const [discriminacaoEditada, setDiscriminacaoEditada] = useState(false);
   const [filtroNome, setFiltroNome] = useState('');
   const [filtroTipo, setFiltroTipo] = useState('');
   const [mostrarFiltros, setMostrarFiltros] = useState(false);
@@ -273,6 +278,20 @@ export default function NotasFiscaisPage() {
       .finally(() => { if (active) setCarregandoFechamentos(false); });
     return () => { active = false; };
   }, [aba, token]);
+
+  useEffect(() => {
+    if (!token) return;
+    let active = true;
+    apiFetch<{ nfse_discriminacao: string }>('/settings/nfse', {}, token)
+      .then(data => { if (active) setModeloDiscriminacao(data.nfse_discriminacao); })
+      .catch(() => { /* sem o texto salvo o campo fica vazio, como antes */ });
+    return () => { active = false; };
+  }, [token]);
+
+  useEffect(() => {
+    if (modeloDiscriminacao === null || discriminacaoEditada) return;
+    setDiscriminacao(textoDiscriminacaoNfse(modeloDiscriminacao, mesReferenteNfse(month)));
+  }, [modeloDiscriminacao, month, discriminacaoEditada]);
 
   useEffect(() => {
     consultaId.current += 1;
@@ -874,9 +893,21 @@ export default function NotasFiscaisPage() {
                 </select>
               </Campo>
               <Campo label="Discriminação / observação" className="sm:col-span-2 lg:col-span-3">
-                <textarea value={discriminacao} onChange={(e) => setDiscriminacao(e.target.value)} rows={2}
+                <textarea aria-label="Discriminação / observação" value={discriminacao}
+                          onChange={(e) => { setDiscriminacao(e.target.value); setDiscriminacaoEditada(true); }} rows={2}
                           placeholder="Descrição do serviço no corpo da nota"
                           className={inputCls} />
+                <span className="mt-1 flex flex-wrap items-center gap-x-3 text-xs text-slate-500">
+                  {modeloDiscriminacao !== null
+                    ? <>Texto salvo em Configurações; o mês segue o fechamento escolhido ({mesReferenteNfse(month)}).</>
+                    : <>Sem texto salvo, a nota usa o título da cobrança.</>}
+                  {modeloDiscriminacao !== null && discriminacaoEditada && (
+                    <button type="button" onClick={() => setDiscriminacaoEditada(false)}
+                            className="font-semibold text-brand-700 hover:underline dark:text-brand-300">
+                      Usar o texto salvo
+                    </button>
+                  )}
+                </span>
               </Campo>
             </div>
           </Card>

@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { FileSignature, Mail, MessageSquareText, Save, Send, Trash2, Upload } from 'lucide-react';
+import { FileSignature, FileText, Mail, MessageSquareText, Save, Send, Trash2, Upload } from 'lucide-react';
 
 import { PageShell } from '@/components/page-shell';
 import { Card } from '@/components/ui/card';
@@ -11,6 +11,7 @@ import { ErrorBanner } from '@/components/ui/error-banner';
 import { API_URL, apiFetch } from '@/lib/api';
 import { useAuthGuard } from '@/lib/use-auth-guard';
 import { ROUTE_ROLES } from '@/lib/route-roles';
+import { mesReferenteNfse, textoDiscriminacaoNfse, VARIAVEL_MES_REFERENTE } from '@/lib/nfse-discriminacao';
 
 type Mensagens = { msg_boleto: string; msg_boleto_assunto: string; msg_boleto_email: string };
 type EmailConfig = {
@@ -63,6 +64,9 @@ export default function ConfiguracoesPage() {
   const [signaturePreview, setSignaturePreview] = useState('');
   const [signatureFile, setSignatureFile] = useState<File | null>(null);
   const [savingSignature, setSavingSignature] = useState(false);
+  const [nfseTexto, setNfseTexto] = useState('');
+  const [nfsePadrao, setNfsePadrao] = useState('');
+  const [savingNfse, setSavingNfse] = useState(false);
 
   async function loadSignature(authToken: string) {
     const status = await apiFetch<{ configured: boolean }>('/settings/contract-signature', {}, authToken);
@@ -82,6 +86,9 @@ export default function ConfiguracoesPage() {
       .catch((err) => setError(err instanceof Error ? err.message : 'Erro ao carregar'))
       .finally(() => setLoading(false));
     apiFetch<EmailConfig>('/settings/email', {}, token).then(setEmail).catch(() => { /* opcional */ });
+    apiFetch<{ nfse_discriminacao: string; padrao: string }>('/settings/nfse', {}, token)
+      .then((d) => { setNfseTexto(d.nfse_discriminacao); setNfsePadrao(d.padrao); })
+      .catch(() => { /* opcional */ });
     loadSignature(token).catch((err) => setError(err instanceof Error ? err.message : 'Erro ao carregar assinatura'));
   }, [token]);
 
@@ -113,6 +120,22 @@ export default function ConfiguracoesPage() {
       const texto = p[canalMensagem] || '';
       return { ...p, [canalMensagem]: `${texto}${texto.endsWith('\n') || texto === '' ? '' : ' '}${tag}` };
     });
+  }
+
+  async function saveNfse() {
+    if (!token) return;
+    setSavingNfse(true); setFeedback(''); setError('');
+    try {
+      const saved = await apiFetch<{ nfse_discriminacao: string; padrao: string }>('/settings/nfse', {
+        method: 'PUT', body: JSON.stringify({ nfse_discriminacao: nfseTexto }),
+      }, token);
+      setNfseTexto(saved.nfse_discriminacao); setNfsePadrao(saved.padrao);
+      setFeedback('Texto da nota fiscal salvo — os próximos lotes de NFS-e já vêm preenchidos com ele.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao salvar o texto da nota fiscal');
+    } finally {
+      setSavingNfse(false);
+    }
   }
 
   async function saveEmail() {
@@ -248,6 +271,54 @@ export default function ConfiguracoesPage() {
             </p>
           </Card>
         </section>
+
+        {/* ── Nota fiscal (NFS-e): texto da discriminação ───────────────── */}
+        <Card>
+          <SectionHeader
+            eyebrow="Nota fiscal (NFS-e)"
+            title="Texto da discriminação dos serviços"
+            actions={
+              <Button onClick={saveNfse} disabled={savingNfse || nfseTexto.length > 2000} className="gap-2" aria-label="Salvar texto da nota fiscal">
+                <Save className="h-4 w-4" /> {savingNfse ? 'Salvando…' : 'Salvar'}
+              </Button>
+            }
+          />
+          <div className="mt-4 grid gap-4 lg:grid-cols-2">
+            <div className="space-y-3">
+              <textarea
+                aria-label="Texto da discriminação da NFS-e"
+                className={`${fieldClass} min-h-[110px]`}
+                value={nfseTexto}
+                maxLength={2000}
+                onChange={(e) => setNfseTexto(e.target.value)}
+              />
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                <button
+                  type="button"
+                  title="Mês do serviço: o fechamento escolhido na geração do lote"
+                  onClick={() => setNfseTexto((t) => `${t}${t === '' || t.endsWith(' ') ? '' : ' '}${VARIAVEL_MES_REFERENTE}`)}
+                  className="rounded-lg border border-brand-200 bg-brand-50 px-2.5 py-1 font-mono font-semibold text-brand-700 transition hover:bg-brand-100 dark:border-brand-900/40 dark:bg-brand-950/30 dark:text-brand-400"
+                >
+                  {VARIAVEL_MES_REFERENTE}
+                </button>
+                <span>mês do serviço (o fechamento escolhido na geração do lote; sem escolha, o mês anterior).</span>
+                {nfsePadrao && nfseTexto !== nfsePadrao && (
+                  <button type="button" onClick={() => setNfseTexto(nfsePadrao)} className="font-semibold text-brand-700 hover:underline dark:text-brand-300">
+                    Restaurar o texto padrão
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 dark:border-emerald-900/40 dark:bg-emerald-950/20">
+              <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                <FileText className="h-4 w-4" /> Como sai na nota (fechamento de {mesReferenteNfse('')})
+              </div>
+              <p className="whitespace-pre-wrap break-words text-sm text-slate-800 dark:text-slate-200">
+                {textoDiscriminacaoNfse(nfseTexto, mesReferenteNfse('')) || 'Campo vazio: ao salvar, volta ao texto padrão.'}
+              </p>
+            </div>
+          </div>
+        </Card>
 
         {/* ── Servidor de e-mail (SMTP) ─────────────────────────────────── */}
         <Card>

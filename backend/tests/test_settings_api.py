@@ -98,3 +98,46 @@ def test_session_stays_usable_after_conflict(http, db, monkeypatch):
     assert db.query(SystemSetting).filter(SystemSetting.key == 'msg_boleto').count() == 1
     r2 = http.get(PREFIX)
     assert r2.status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# /settings/nfse — texto da discriminação da NFS-e (pedido de 01/12/2026)
+# ---------------------------------------------------------------------------
+
+NFSE = '/api/v1/settings/nfse'
+
+
+def test_nfse_texto_padrao_tem_o_mes_como_variavel(http_fin):
+    body = http_fin.get(NFSE).json()
+    assert body['nfse_discriminacao'] == (
+        'MENSALIDADE REFERENTE AO MÊS {MES_REFERENTE} DETALHAMENTO CONSTA NA FATURA (BOLETO)'
+    )
+    assert body['padrao'] == body['nfse_discriminacao']
+
+
+def test_nfse_texto_salvo_e_apagar_volta_ao_padrao(http):
+    novo = 'MONITORAMENTO VEICULAR REF. {MES_REFERENTE}'
+    r = http.put(NFSE, json={'nfse_discriminacao': f'  {novo}  '})
+    assert r.status_code == 200
+    assert r.json()['nfse_discriminacao'] == novo
+    assert http.get(NFSE).json()['nfse_discriminacao'] == novo
+
+    assert http.put(NFSE, json={'nfse_discriminacao': 'v2 {MES_REFERENTE}'}).json()['nfse_discriminacao'] == 'v2 {MES_REFERENTE}'
+
+    restaurado = http.put(NFSE, json={'nfse_discriminacao': '   '}).json()
+    assert restaurado['nfse_discriminacao'] == restaurado['padrao']
+
+
+# Uma fixture de usuário por teste: as fixtures http* compartilham o override
+# de autenticação, e a última criada vale para todas.
+def test_nfse_texto_acima_do_limite_da_nota(http):
+    assert http.put(NFSE, json={'nfse_discriminacao': 'x' * 2001}).status_code == 422
+
+
+def test_nfse_texto_financeiro_le_mas_nao_altera(http_fin):
+    assert http_fin.get(NFSE).status_code == 200
+    assert http_fin.put(NFSE, json={'nfse_discriminacao': 'x'}).status_code == 403
+
+
+def test_nfse_texto_operacional_nao_acessa(http_op):
+    assert http_op.get(NFSE).status_code == 403
