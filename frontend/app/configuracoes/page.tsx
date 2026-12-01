@@ -11,7 +11,7 @@ import { ErrorBanner } from '@/components/ui/error-banner';
 import { API_URL, apiFetch } from '@/lib/api';
 import { useAuthGuard } from '@/lib/use-auth-guard';
 import { ROUTE_ROLES } from '@/lib/route-roles';
-import { mesReferenteNfse, textoDiscriminacaoNfse, VARIAVEL_MES_REFERENTE } from '@/lib/nfse-discriminacao';
+import { mesFechamentoNfse, mesReferenteNfse, textoDiscriminacaoNfse, VARIAVEL_MES_REFERENTE } from '@/lib/nfse-discriminacao';
 
 type Mensagens = { msg_boleto: string; msg_boleto_assunto: string; msg_boleto_email: string };
 type EmailConfig = {
@@ -295,13 +295,13 @@ export default function ConfiguracoesPage() {
               <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                 <button
                   type="button"
-                  title="Mês do serviço: o fechamento escolhido na geração do lote"
+                  title="Mês anterior ao fechamento escolhido na geração do lote"
                   onClick={() => setNfseTexto((t) => `${t}${t === '' || t.endsWith(' ') ? '' : ' '}${VARIAVEL_MES_REFERENTE}`)}
                   className="rounded-lg border border-brand-200 bg-brand-50 px-2.5 py-1 font-mono font-semibold text-brand-700 transition hover:bg-brand-100 dark:border-brand-900/40 dark:bg-brand-950/30 dark:text-brand-400"
                 >
                   {VARIAVEL_MES_REFERENTE}
                 </button>
-                <span>mês do serviço (o fechamento escolhido na geração do lote; sem escolha, o mês anterior).</span>
+                <span>mês anterior ao fechamento escolhido na geração do lote (fechamento {mesFechamentoNfse('')} → {mesReferenteNfse('')}).</span>
                 {nfsePadrao && nfseTexto !== nfsePadrao && (
                   <button type="button" onClick={() => setNfseTexto(nfsePadrao)} className="font-semibold text-brand-700 hover:underline dark:text-brand-300">
                     Restaurar o texto padrão
@@ -311,7 +311,7 @@ export default function ConfiguracoesPage() {
             </div>
             <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 dark:border-emerald-900/40 dark:bg-emerald-950/20">
               <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-                <FileText className="h-4 w-4" /> Como sai na nota (fechamento de {mesReferenteNfse('')})
+                <FileText className="h-4 w-4" /> Como sai na nota (fechamento de {mesFechamentoNfse('')})
               </div>
               <p className="whitespace-pre-wrap break-words text-sm text-slate-800 dark:text-slate-200">
                 {textoDiscriminacaoNfse(nfseTexto, mesReferenteNfse('')) || 'Campo vazio: ao salvar, volta ao texto padrão.'}

@@ -1,17 +1,31 @@
 /**
  * Texto da discriminação da NFS-e, salvo em Configurações (/settings/nfse).
  *
- * {MES_REFERENTE} vira o mês do serviço: o fechamento escolhido na tela de
- * geração de lote ou, sem fechamento escolhido, o mês anterior ao atual (o
- * fechamento de novembro é emitido em dezembro).
+ * {MES_REFERENTE} é o mês ANTERIOR ao fechamento escolhido na geração do lote
+ * (pedido de 01/12/2026: fechamento de novembro → "10/2026"). Sem fechamento
+ * escolhido, o fechamento considerado é o do mês anterior ao atual.
  */
 export const VARIAVEL_MES_REFERENTE = '{MES_REFERENTE}';
 
-export function mesReferenteNfse(mesServico: string, hoje: Date = new Date()): string {
+function primeiroDiaDoFechamento(mesServico: string, hoje: Date): Date {
   const escolhido = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(mesServico);
-  if (escolhido) return `${escolhido[2]}/${escolhido[1]}`;
-  const anterior = new Date(hoje.getFullYear(), hoje.getMonth() - 1, 1);
-  return `${String(anterior.getMonth() + 1).padStart(2, '0')}/${anterior.getFullYear()}`;
+  if (escolhido) return new Date(Number(escolhido[1]), Number(escolhido[2]) - 1, 1);
+  return new Date(hoje.getFullYear(), hoje.getMonth() - 1, 1);
+}
+
+function mesAno(data: Date): string {
+  return `${String(data.getMonth() + 1).padStart(2, '0')}/${data.getFullYear()}`;
+}
+
+/** Mês do fechamento (MM/AAAA): o escolhido ou, sem escolha, o mês anterior ao atual. */
+export function mesFechamentoNfse(mesServico: string, hoje: Date = new Date()): string {
+  return mesAno(primeiroDiaDoFechamento(mesServico, hoje));
+}
+
+/** Valor de {MES_REFERENTE}: o mês anterior ao fechamento. */
+export function mesReferenteNfse(mesServico: string, hoje: Date = new Date()): string {
+  const fechamento = primeiroDiaDoFechamento(mesServico, hoje);
+  return mesAno(new Date(fechamento.getFullYear(), fechamento.getMonth() - 1, 1));
 }
 
 export function textoDiscriminacaoNfse(modelo: string, mesReferente: string): string {

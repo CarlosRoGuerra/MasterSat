@@ -15,7 +15,7 @@ const previa = { period_label: '11/2026', closure_batch_id: null, total_elegivei
 
 beforeEach(() => {
   vi.clearAllMocks();
-  // 01/12/2026: sem fechamento escolhido, o mês referente é 11/2026.
+  // 01/12/2026: sem fechamento escolhido, vale o fechamento 11/2026 e o texto sai com 10/2026.
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date(2026, 11, 1, 10, 0));
   window.history.replaceState({}, '', '/notas-fiscais');
@@ -41,24 +41,26 @@ async function abrir() {
   return user;
 }
 
-it('preenche o texto salvo com o mês anterior e acompanha o fechamento escolhido', async () => {
+it('preenche o texto salvo com o mês anterior ao fechamento escolhido', async () => {
   await abrir();
   const campo = screen.getByRole('textbox', { name: 'Discriminação / observação' });
-  await waitFor(() => expect(campo).toHaveValue('MENSALIDADE REFERENTE AO MÊS 11/2026 DETALHAMENTO CONSTA NA FATURA (BOLETO)'));
-  fireEvent.change(screen.getByLabelText(/Fechamento \(mês do serviço\)/), { target: { value: '2026-10' } });
+  await waitFor(() => expect(campo).toHaveValue('MENSALIDADE REFERENTE AO MÊS 10/2026 DETALHAMENTO CONSTA NA FATURA (BOLETO)'));
+  fireEvent.change(screen.getByLabelText(/Fechamento \(mês do serviço\)/), { target: { value: '2026-11' } });
   expect(campo).toHaveValue('MENSALIDADE REFERENTE AO MÊS 10/2026 DETALHAMENTO CONSTA NA FATURA (BOLETO)');
+  fireEvent.change(screen.getByLabelText(/Fechamento \(mês do serviço\)/), { target: { value: '2026-10' } });
+  expect(campo).toHaveValue('MENSALIDADE REFERENTE AO MÊS 09/2026 DETALHAMENTO CONSTA NA FATURA (BOLETO)');
 });
 
 it('mantém o texto editado à mão até o operador pedir o texto salvo', async () => {
   const user = await abrir();
   const campo = screen.getByRole('textbox', { name: 'Discriminação / observação' });
-  await waitFor(() => expect((campo as HTMLTextAreaElement).value).toContain('11/2026'));
+  await waitFor(() => expect((campo as HTMLTextAreaElement).value).toContain('10/2026'));
   await user.clear(campo);
   await user.type(campo, 'TEXTO ESPECIAL');
   fireEvent.change(screen.getByLabelText(/Fechamento \(mês do serviço\)/), { target: { value: '2026-11' } });
   expect(campo).toHaveValue('TEXTO ESPECIAL');
   await user.click(screen.getByRole('button', { name: 'Usar o texto salvo' }));
-  expect(campo).toHaveValue('MENSALIDADE REFERENTE AO MÊS 11/2026 DETALHAMENTO CONSTA NA FATURA (BOLETO)');
+  expect(campo).toHaveValue('MENSALIDADE REFERENTE AO MÊS 10/2026 DETALHAMENTO CONSTA NA FATURA (BOLETO)');
 });
 
 it('envia o texto preenchido no lote de notas', async () => {
@@ -71,5 +73,5 @@ it('envia o texto preenchido no lote de notas', async () => {
   if (confirmar) await user.click(confirmar);
   await waitFor(() => expect(vi.mocked(apiFetch).mock.calls.some(([p, o]) => p === '/nfse/lotes' && o?.method === 'POST')).toBe(true));
   const [, options] = vi.mocked(apiFetch).mock.calls.find(([p, o]) => p === '/nfse/lotes' && o?.method === 'POST')!;
-  expect(JSON.parse(String(options!.body)).discriminacao).toBe('MENSALIDADE REFERENTE AO MÊS 11/2026 DETALHAMENTO CONSTA NA FATURA (BOLETO)');
+  expect(JSON.parse(String(options!.body)).discriminacao).toBe('MENSALIDADE REFERENTE AO MÊS 10/2026 DETALHAMENTO CONSTA NA FATURA (BOLETO)');
 });

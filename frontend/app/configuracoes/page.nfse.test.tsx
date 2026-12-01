@@ -34,13 +34,14 @@ it('edita e salva o texto da discriminação da NFS-e com o mês como variável'
   render(<ConfiguracoesPage />);
   const campo = await screen.findByRole('textbox', { name: 'Texto da discriminação da NFS-e' });
   await waitFor(() => expect(campo).toHaveValue(PADRAO));
-  expect(screen.getByText('MENSALIDADE REFERENTE AO MÊS 11/2026 DETALHAMENTO CONSTA NA FATURA (BOLETO)')).toBeInTheDocument();
+  expect(screen.getByText('MENSALIDADE REFERENTE AO MÊS 10/2026 DETALHAMENTO CONSTA NA FATURA (BOLETO)')).toBeInTheDocument();
+  expect(screen.getByText(/Como sai na nota \(fechamento de 11\/2026\)/)).toBeInTheDocument();
 
   await user.clear(campo);
   await user.type(campo, 'RASTREAMENTO REF.');
   await user.click(screen.getByRole('button', { name: '{MES_REFERENTE}' }));
   expect(campo).toHaveValue('RASTREAMENTO REF. {MES_REFERENTE}');
-  expect(screen.getByText('RASTREAMENTO REF. 11/2026')).toBeInTheDocument();
+  expect(screen.getByText('RASTREAMENTO REF. 10/2026')).toBeInTheDocument();
 
   await user.click(screen.getByRole('button', { name: 'Salvar texto da nota fiscal' }));
   await waitFor(() => expect(vi.mocked(apiFetch)).toHaveBeenCalledWith('/settings/nfse', expect.objectContaining({ method: 'PUT' }), 'test-token'));

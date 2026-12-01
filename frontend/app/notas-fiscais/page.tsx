@@ -899,7 +899,7 @@ export default function NotasFiscaisPage() {
                           className={inputCls} />
                 <span className="mt-1 flex flex-wrap items-center gap-x-3 text-xs text-slate-500">
                   {modeloDiscriminacao !== null
-                    ? <>Texto salvo em Configurações; o mês segue o fechamento escolhido ({mesReferenteNfse(month)}).</>
+                    ? <>Texto salvo em Configurações; o mês do texto é o anterior ao fechamento ({mesReferenteNfse(month)}).</>
                     : <>Sem texto salvo, a nota usa o título da cobrança.</>}
                   {modeloDiscriminacao !== null && discriminacaoEditada && (
                     <button type="button" onClick={() => setDiscriminacaoEditada(false)}

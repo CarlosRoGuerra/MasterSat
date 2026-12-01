@@ -175,7 +175,8 @@ def put_mensagens(
 
 # ── NFS-e: texto da discriminação ───────────────────────────────────────────
 # Pedido de 01/12/2026: o operador digitava este texto a cada lote. Fica salvo
-# aqui; {MES_REFERENTE} vira o mês do serviço (o fechamento escolhido na tela).
+# aqui; {MES_REFERENTE} vira o mês anterior ao fechamento escolhido na tela
+# (fechamento de novembro → 10/AAAA). A troca é feita no frontend.
 NFSE_DISCRIMINACAO_CHAVE = 'nfse_discriminacao'
 NFSE_DISCRIMINACAO_PADRAO = (
     'MENSALIDADE REFERENTE AO MÊS {MES_REFERENTE} DETALHAMENTO CONSTA NA FATURA (BOLETO)'
