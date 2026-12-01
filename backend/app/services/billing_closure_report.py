@@ -365,163 +365,137 @@ def _resumo_geral(simulation: dict, itens: list[dict],
     return linhas
 
 
+def _linhas_planilha(simulation: dict) -> list[list]:
+    """Uma linha por cobrança do fechamento, todas no mesmo formato.
+
+    Mensalidade, pró-rata, serviço (embutido na 1ª cobrança ou avulso) e taxa
+    de desinstalação ficam lado a lado, como o cliente vê no boleto único.
+    Taxa aguardando o valor mínimo e serviço de carnê bloqueado ficam de fora,
+    como no total da tela. A ordem é a do fechamento dentro de cada
+    responsável: a mensalidade e, logo abaixo, os serviços da 1ª cobrança.
+    """
+    linhas: list[list] = []
+
+    def _responsavel(entrada: dict) -> str:
+        return (entrada.get('payer_name') or entrada.get('interveniente_nome')
+                or entrada.get('client_name') or '')
+
+    for it in simulation.get('items') or []:
+        situacao = 'Já gerado' if it.get('already_generated') else 'A gerar'
+        base = [_responsavel(it), it.get('client_name') or '', it.get('vehicle_plate') or '']
+        descricao = it.get('plan_name') or 'Mensalidade'
+        periodo = it.get('service_period_label') or it.get('period_label')
+        if periodo:
+            descricao += f' — ref. {periodo}'
+        if it.get('is_prorata') and it.get('prorated_days'):
+            descricao += f' ({it["prorated_days"]} de {it.get("days_in_month")} dias)'
+        linhas.append([*base, 'Pró-rata' if it.get('is_prorata') else 'Mensalidade', descricao,
+                       it.get('due_date'), float(it.get('billing_amount') or 0), situacao])
+        for produto in it.get('first_month_charges') or []:
+            linhas.append([*base, 'Serviço', produto.get('title') or 'Serviço',
+                           it.get('due_date'), float(produto.get('amount') or 0), situacao])
+
+    for servico in simulation.get('charge_items') or []:
+        if servico.get('carne_renewal_blocked'):
+            continue
+        descricao = servico.get('title') or 'Serviço'
+        parcelas = int(servico.get('installment_count') or 1)
+        if parcelas > 1:
+            descricao += f' — parcela {int(servico.get("generated_count") or 0) + 1} de {parcelas}'
+        vencimento = servico.get('start_date') if servico.get('date_basis') == 'due_date' else None
+        linhas.append([_responsavel(servico), servico.get('client_name') or '',
+                       servico.get('vehicle_plate') or '', 'Serviço', descricao, vencimento,
+                       float(servico.get('amount_to_generate') or 0), 'A gerar'])
+
+    for ev in simulation.get('uninstall_events') or []:
+        if ev.get('deferred'):
+            continue
+        quando = ev.get('uninstall_date')
+        quando = quando.strftime('%d/%m/%Y') if isinstance(quando, date) else (quando or '')
+        linhas.append([_responsavel(ev), ev.get('client_name') or '', ev.get('vehicle_plate') or '',
+                       'Taxa de desinstalação', f'Desinstalação em {quando}'.strip(), None,
+                       float(ev.get('fee_amount') or 0), 'A gerar'])
+
+    # Ordenação estável: agrupa por responsável e cliente sem mudar a ordem
+    # do fechamento dentro do grupo (mensalidades, serviços, taxas; no carnê,
+    # um mês por linha). A placa fica fora da chave: serviço sem placa não
+    # pode subir acima das mensalidades.
+    linhas.sort(key=lambda linha: (linha[0].casefold(), linha[1].casefold()))
+    return linhas
+
+
 def generate_closure_xlsx(simulation: dict) -> BytesIO:
     """
-    Simulação de fechamento em Excel (.xlsx), com 3 abas:
-      Resumo        — período, painel de totais e os somatórios financeiros
-      Contratos     — uma linha por contrato (interveniente, cliente, veículo…)
-      Movimentação  — instalações e desinstalações do período, uma por linha
+    Prévia do fechamento em Excel: UMA aba, uma linha por cobrança.
 
-    Ao contrário do PDF (texto monoespaçado), aqui os dados vão em colunas para
-    a operação filtrar, ordenar e somar na planilha.
+    Pedido do cliente (01/12/2026): mensalidades e serviços unificados na mesma
+    aba, sem separar em Resumo/Contratos/Movimentação. Colunas para filtrar,
+    ordenar e somar; o total no fim é fórmula e bate com o TOTAL GERAL da
+    prévia anterior (inclui as já geradas, marcadas em "Situação").
     """
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
 
-    mes_ref = simulation.get('reference_month', '')
-    itens = simulation.get('items') or []
-    desinst = simulation.get('uninstall_events') or []
-    fin = _totais_financeiros(itens, simulation)
-    cont = _contagens(itens, desinst, mes_ref)
-    agora = datetime.now().strftime('%d/%m/%Y %H:%M:%S')
-
-    interveniente_do_cliente = {
-        i.get('client_id'): (i.get('interveniente_nome') or i['client_name']) for i in itens
-    }
+    from app.core.timezone import agora
 
     MONEY = '"R$" #,##0.00'
     DATA = 'DD/MM/YYYY'
-    header_font = Font(bold=True, color='FFFFFF')
-    header_fill = PatternFill('solid', fgColor='1F2A44')
-    bold = Font(bold=True)
+    FONTE = 'Arial'
+    colunas = ['Responsável', 'Cliente', 'Placa', 'Tipo', 'Descrição', 'Vencimento', 'Valor', 'Situação']
+    larguras = [34, 34, 10, 20, 46, 12, 14, 12]
+    COL_VENC, COL_VALOR = 6, 7
+    CABECALHO = 4
 
-    def _cabecalho(ws, colunas: list[str]) -> None:
-        for ci, nome in enumerate(colunas, 1):
-            cell = ws.cell(1, ci, nome)
-            cell.font = header_font
-            cell.fill = header_fill
-            cell.alignment = Alignment(horizontal='center')
-        ws.freeze_panes = 'A2'
+    servico = simulation.get('reference_month', '')
+    vencimento = simulation.get('billing_month')
+    titulo = (f'Fechamento — serviços de {servico} · vencimentos em {vencimento}'
+              if vencimento else f'Fechamento — vencimentos em {servico}')
+    if simulation.get('carne_installments'):
+        titulo += f' · carnê de {simulation["carne_installments"]} parcelas'
 
     wb = Workbook()
-
-    # ── Aba Resumo ──────────────────────────────────────────────────────────
     ws = wb.active
-    ws.title = 'Resumo'
-    ws['A1'] = 'PRÉVIA DE FECHAMENTO'
-    ws['A1'].font = Font(bold=True, size=14)
-    ws['A2'] = f'Mês de referência: {mes_ref}'
-    ws['A3'] = f'Gerado em: {agora}'
+    ws.title = 'Fechamento'
+    ws['A1'] = titulo
+    ws['A1'].font = Font(name=FONTE, bold=True, size=13)
+    ws['A2'] = f'Gerado em {agora():%d/%m/%Y %H:%M}'
+    ws['A2'].font = Font(name=FONTE, size=9, color='64748B')
 
-    ws['A5'] = 'Totais do período'
-    ws['A5'].font = bold
-    linha = 6
-    for rotulo, valor in (
-        ('Veículos', cont['veiculos']),
-        ('Rastreadores', cont['equipamentos']),
-        ('Instalações', cont['instalacoes']),
-        ('Desinstalações', cont['desinstalacoes']),
-    ):
-        ws.cell(linha, 1, rotulo).font = bold
-        ws.cell(linha, 2, valor)
-        linha += 1
+    for ci, nome in enumerate(colunas, 1):
+        cell = ws.cell(CABECALHO, ci, nome)
+        cell.font = Font(name=FONTE, bold=True, color='FFFFFF')
+        cell.fill = PatternFill('solid', fgColor='1F2A44')
+        cell.alignment = Alignment(horizontal='center')
+    ws.freeze_panes = ws.cell(CABECALHO + 1, 1)
 
-    linha += 1
-    ws.cell(linha, 1, 'Totais financeiros').font = bold
-    linha += 1
-    for rotulo, valor in (
-        ('Total mensalidades', fin['mensalidades']),
-        ('Total produtos/serviços (1ª cobrança)', fin['produtos']),
-        ('Total taxas de desinstalação', fin['taxas']),
-        ('Total serviços avulsos', fin['servicos']),
-        ('TOTAL GERAL', fin['geral']),
-    ):
-        c1 = ws.cell(linha, 1, rotulo)
-        c2 = ws.cell(linha, 2, float(valor))
-        c2.number_format = MONEY
-        if rotulo.startswith('TOTAL GERAL'):
-            c1.font = bold
-            c2.font = bold
-        linha += 1
-    ws.column_dimensions['A'].width = 40
-    ws.column_dimensions['B'].width = 20
-
-    # ── Aba Contratos ───────────────────────────────────────────────────────
-    ws2 = wb.create_sheet('Contratos')
-    colunas = [
-        'Interveniente', 'Cliente', 'Placa', 'Tipo veículo', 'Rastreador (IMEI)',
-        'Data instalação', 'Data contrato', 'Plano', 'Mensalidade',
-        'Produtos 1ª cobrança', 'Total', 'Vencimento', 'Período', 'Já faturado',
-    ]
-    _cabecalho(ws2, colunas)
-    rr = 2
-    for it in itens:
-        produtos = sum(float(p.get('amount') or 0) for p in (it.get('first_month_charges') or []))
-        valores = [
-            it.get('interveniente_nome') or it.get('client_name'),
-            it.get('client_name'),
-            it.get('vehicle_plate') or '',
-            (it.get('vehicle_type') or '').upper(),
-            it.get('tracker_imei') or '',
-            it.get('tracker_install_date'),
-            it.get('contract_start_date'),
-            it.get('plan_name'),
-            float(it.get('billing_amount') or 0),
-            produtos,
-            float(it.get('total_first_billing') or 0),
-            it.get('due_date'),
-            it.get('service_period_label') or it.get('period_label') or '',
-            'Sim' if it.get('already_generated') else 'Não',
-        ]
+    linhas = _linhas_planilha(simulation)
+    texto = Font(name=FONTE)
+    for ri, valores in enumerate(linhas, CABECALHO + 1):
         for ci, val in enumerate(valores, 1):
-            cell = ws2.cell(rr, ci, val)
-            if ci in (6, 7, 12):
+            cell = ws.cell(ri, ci, val)
+            cell.font = texto
+            if ci == COL_VENC:
                 cell.number_format = DATA
-            elif ci in (9, 10, 11):
+            elif ci == COL_VALOR:
                 cell.number_format = MONEY
-        rr += 1
-    for ci, largura in enumerate([28, 28, 10, 14, 20, 15, 15, 20, 14, 18, 14, 13, 10, 12], 1):
-        ws2.column_dimensions[get_column_letter(ci)].width = largura
 
-    # ── Aba Movimentação ────────────────────────────────────────────────────
-    ws3 = wb.create_sheet('Movimentação')
-    _cabecalho(ws3, ['Tipo', 'Data', 'Interveniente', 'Cliente', 'Placa', 'Rastreador', 'Taxa', 'Status'])
-    rr = 2
-    for it in itens:
-        if _no_mes(it.get('tracker_install_date'), mes_ref):
-            valores = [
-                'Instalação', it.get('tracker_install_date'),
-                it.get('interveniente_nome') or it.get('client_name'),
-                it.get('client_name'), it.get('vehicle_plate') or '',
-                it.get('tracker_imei') or '', None, '',
-            ]
-            for ci, val in enumerate(valores, 1):
-                cell = ws3.cell(rr, ci, val)
-                if ci == 2:
-                    cell.number_format = DATA
-            rr += 1
-    for ev in desinst:
-        taxa = float(ev.get('fee_amount') or 0)
-        grupo = (
-            ev.get('payer_name')
-            or interveniente_do_cliente.get(ev.get('client_id'))
-            or ev.get('client_name') or ''
-        )
-        valores = [
-            'Desinstalação', ev.get('uninstall_date'), grupo,
-            ev.get('client_name') or '', ev.get('vehicle_plate') or '', '', taxa,
-            ('Aguardando acumulação' if ev.get('deferred') else 'A faturar'),
-        ]
-        for ci, val in enumerate(valores, 1):
-            cell = ws3.cell(rr, ci, val)
-            if ci == 2:
-                cell.number_format = DATA
-            elif ci == 7 and val is not None:
-                cell.number_format = MONEY
-        rr += 1
-    for ci, largura in enumerate([14, 12, 28, 28, 10, 20, 12, 24], 1):
-        ws3.column_dimensions[get_column_letter(ci)].width = largura
+    ultima = CABECALHO + len(linhas)
+    if linhas:
+        ws.auto_filter.ref = f'A{CABECALHO}:{get_column_letter(len(colunas))}{ultima}'
+    total = ultima + 1
+    letra_valor = get_column_letter(COL_VALOR)
+    rotulo = ws.cell(total, COL_VALOR - 1, 'TOTAL GERAL')
+    soma = ws.cell(total, COL_VALOR,
+                   f'=SUM({letra_valor}{CABECALHO + 1}:{letra_valor}{ultima})' if linhas else 0)
+    soma.number_format = MONEY
+    for cell in (rotulo, soma):
+        cell.font = Font(name=FONTE, bold=True)
+    rotulo.alignment = Alignment(horizontal='right')
+
+    for ci, largura in enumerate(larguras, 1):
+        ws.column_dimensions[get_column_letter(ci)].width = largura
+    wb.calculation.fullCalcOnLoad = True
 
     buffer = BytesIO()
     wb.save(buffer)

@@ -68,11 +68,24 @@ def test_september_service_closure_is_due_in_october(
 
     export = http.get(PREFIX + '/simulate/xlsx', params=params)
     assert export.status_code == 200, export.text
-    workbook = load_workbook(BytesIO(export.content), read_only=True)
-    assert workbook.sheetnames == ['Resumo', 'Contratos', 'Movimentação']
-    sheet = workbook['Contratos']
-    assert sheet.cell(2, 12).value.date() == date(2026, 10, 15)
-    assert sheet.cell(2, 13).value == '09/2026'
+    workbook = load_workbook(BytesIO(export.content))
+    # Pedido do cliente: uma aba só, mensalidade, serviço e taxa na mesma lista.
+    assert workbook.sheetnames == ['Fechamento']
+    sheet = workbook['Fechamento']
+    assert sheet['A1'].value == 'Fechamento — serviços de 09/2026 · vencimentos em 10/2026'
+    assert [cell.value for cell in sheet[4]] == [
+        'Responsável', 'Cliente', 'Placa', 'Tipo', 'Descrição', 'Vencimento', 'Valor', 'Situação',
+    ]
+    linhas = [[cell.value for cell in row] for row in sheet.iter_rows(min_row=5, max_row=7)]
+    assert [linha[3] for linha in linhas] == ['Mensalidade', 'Serviço', 'Taxa de desinstalação']
+    assert [linha[6] for linha in linhas] == [monthly['billing_amount'], 30.0, 160.0]
+    assert linhas[0][4].endswith('ref. 09/2026')
+    assert linhas[0][5].date() == date(2026, 10, 15)
+    assert linhas[1][4] == 'Serviço de setembro'
+    assert linhas[2][4] == 'Desinstalação em 10/09/2026'
+    assert {linha[7] for linha in linhas} == {'A gerar'}
+    assert sheet.max_row == 8
+    assert [sheet.cell(8, 6).value, sheet.cell(8, 7).value] == ['TOTAL GERAL', '=SUM(G5:G7)']
 
     result = http.post(PREFIX + '/generate', params={
         **params, 'contract_ids': contrato.id,

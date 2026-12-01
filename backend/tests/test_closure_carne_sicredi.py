@@ -337,9 +337,10 @@ def test_xlsx_uses_the_same_twelve_due_dates_and_service_periods(http, monthly):
     response = http.get(PREFIX + '/simulate/xlsx', params=PARAMS)
     assert response.status_code == 200, response.text
     workbook = load_workbook(BytesIO(response.content))
-    sheet = workbook['Contratos']
-    assert sheet.max_row == 13
-    assert sheet.cell(2, 12).value.date() == date(2026, 12, 10)
-    assert sheet.cell(13, 12).value.date() == date(2027, 11, 10)
-    assert sheet.cell(2, 13).value == '11/2026'
-    assert sheet.cell(13, 13).value == '10/2027'
+    sheet = workbook['Fechamento']
+    assert sheet.max_row == 17  # cabeçalho na linha 4, 12 parcelas e o total
+    assert sheet.cell(5, 6).value.date() == date(2026, 12, 10)
+    assert sheet.cell(16, 6).value.date() == date(2027, 11, 10)
+    assert sheet.cell(5, 5).value.endswith('ref. 11/2026')
+    assert sheet.cell(16, 5).value.endswith('ref. 10/2027')
+    assert sheet.cell(17, 7).value == '=SUM(G5:G16)'
