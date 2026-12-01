@@ -73,7 +73,7 @@ type LoteResultado = {
   itens: LoteItem[];
 };
 type TrackerHistory = { id: number; action: string; previous_vehicle_id?: number | null; new_vehicle_id?: number | null; previous_client_id?: number | null; new_client_id?: number | null; new_status?: string | null; event_date?: string | null; notes?: string | null; created_at?: string | null };
-type ContractInfo = { id: number; tracker_id?: number | null; vehicle_id?: number | null; plan_id: number; plan_name?: string | null; status: string; monthly_value?: number | null; start_date?: string | null; next_due_date?: string | null; open_billings?: number };
+type ContractInfo = { id: number; tracker_id?: number | null; vehicle_id?: number | null; plan_id: number; plan_name?: string | null; status: string; billing_day?: number | null; monthly_value?: number | null; start_date?: string | null; next_due_date?: string | null; open_billings?: number };
 
 /** Resposta do envio completo para a Multiportal. */
 type TrackerLinkFlow = {
@@ -294,6 +294,9 @@ function RastreadoresPageInner() {
   const [contractPlanId, setContractPlanId] = useState('');
   const [savingContractPlan, setSavingContractPlan] = useState(false);
   const [contractPlanFeedback, setContractPlanFeedback] = useState('');
+  const [contractDay, setContractDay] = useState('');
+  const [savingContractDay, setSavingContractDay] = useState(false);
+  const [contractDayFeedback, setContractDayFeedback] = useState('');
   const [vehicleTrackers, setVehicleTrackers] = useState<Tracker[]>([]);
   const [selectedTracker, setSelectedTracker] = useState<Tracker | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -394,7 +397,9 @@ function RastreadoresPageInner() {
     apiFetch<ContractInfo[]>(`/contracts?tracker_id=${selectedTracker.id}&status=ativo`, {}, token)
       .then((items) => {
         if (!current) return;
-        setTrackerContract(items.find(item => item.tracker_id === selectedTracker.id && item.vehicle_id === selectedTracker.vehicle_id) || null);
+        const found = items.find(item => item.tracker_id === selectedTracker.id && item.vehicle_id === selectedTracker.vehicle_id) || null;
+        setTrackerContract(found);
+        setContractDay(found?.billing_day ? String(found.billing_day) : '');
         setTrackerContractLoaded(true);
       })
       .catch(() => { if (current) setTrackerContract(null); });
@@ -506,6 +511,9 @@ function RastreadoresPageInner() {
     isEditing && selectedTracker?.active_plan_name
     && selectedTracker.vehicle_id === Number(form.vehicle_id),
   );
+  // Dia do cadastro do cliente: avisa quando o contrato ficou com outro dia
+  // (ex.: placa migrada do SGR com o dia antigo).
+  const diaDoCadastro = clients.find((c) => c.id === selectedTracker?.client_id)?.billing_day ?? null;
 
   const vehicleExistingTrackers = useMemo(() => {
     if (!form.vehicle_id) return [];
@@ -609,6 +617,8 @@ function RastreadoresPageInner() {
     setTrackerContract(null);
     setContractPlanId(tracker.active_plan_id ? String(tracker.active_plan_id) : '');
     setContractPlanFeedback('');
+    setContractDay('');
+    setContractDayFeedback('');
     setManualChargeFeedback('');
     setModalError('');
     setForm({
@@ -687,6 +697,27 @@ function RastreadoresPageInner() {
       setModalError(parseError(err));
     } finally {
       setSavingContractPlan(false);
+    }
+  }
+
+  async function saveContractDay() {
+    if (!token || !canEditContract || !selectedTracker || !trackerContract || !contractDay || erroDiaVencimento(contractDay)) return;
+    if (trackerContract.tracker_id !== selectedTracker.id || trackerContract.vehicle_id !== selectedTracker.vehicle_id) return;
+    setSavingContractDay(true);
+    setModalError('');
+    setContractDayFeedback('');
+    try {
+      const updatedContract = await apiFetch<ContractInfo>(`/contracts/${trackerContract.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ billing_day: Number(contractDay) }),
+      }, token);
+      setTrackerContract(updatedContract);
+      setContractDay(updatedContract.billing_day ? String(updatedContract.billing_day) : '');
+      setContractDayFeedback(`Vencimento alterado para todo dia ${updatedContract.billing_day}. Vale a partir do próximo fechamento.`);
+    } catch (err) {
+      setModalError(parseError(err));
+    } finally {
+      setSavingContractDay(false);
     }
   }
 
@@ -1133,6 +1164,7 @@ function RastreadoresPageInner() {
                     <div className="mt-3 grid gap-2 sm:grid-cols-2 text-sm text-slate-600 dark:text-slate-300">
                       {trackerContract.monthly_value != null && <div><span className="font-medium">Valor:</span> R$ {trackerContract.monthly_value.toFixed(2)}/mês</div>}
                       {trackerContract.start_date && <div><span className="font-medium">Início:</span> {formatDate(trackerContract.start_date)}</div>}
+                      {trackerContract.billing_day != null && <div><span className="font-medium">Vencimento:</span> todo dia {trackerContract.billing_day}</div>}
                       {trackerContract.next_due_date && <div><span className="font-medium">Próx. venc.:</span> {formatDate(trackerContract.next_due_date)}</div>}
                     </div>
                   </div>
@@ -1319,6 +1351,23 @@ function RastreadoresPageInner() {
                         A mudança vale para novas cobranças. {trackerContract?.open_billings ? `${trackerContract.open_billings} cobrança(s) em aberto mantêm o valor anterior; confira-as no Financeiro.` : 'Cobranças já geradas não são recalculadas.'}
                       </p>
                       {contractPlanFeedback && <p className="text-xs text-emerald-700 dark:text-emerald-300">{contractPlanFeedback}</p>}
+                      <div className="flex flex-col gap-3 border-t border-brand-200/70 pt-3 sm:flex-row sm:items-end dark:border-cyan-900">
+                        <div className="min-w-0 flex-1">
+                          <span className="mb-1 block text-xs font-semibold">Dia do vencimento do contrato</span>
+                          <BillingDayInput value={contractDay} onChange={(v) => { setContractDay(v); setContractDayFeedback(''); }} className="w-24 text-center" />
+                        </div>
+                        <Button type="button" onClick={saveContractDay} disabled={savingContractDay || !trackerContract || trackerContract.tracker_id !== selectedTracker?.id || trackerContract.vehicle_id !== selectedTracker?.vehicle_id || !contractDay || !!erroDiaVencimento(contractDay) || Number(contractDay) === trackerContract.billing_day}>
+                          {savingContractDay ? 'Salvando...' : 'Salvar dia'}
+                        </Button>
+                      </div>
+                      {erroDiaVencimento(contractDay) && <p className="text-xs text-rose-600 dark:text-rose-400">{erroDiaVencimento(contractDay)}</p>}
+                      {diaDoCadastro != null && trackerContract?.billing_day != null && diaDoCadastro !== trackerContract.billing_day && (
+                        <p className="text-xs text-amber-700 dark:text-amber-300">
+                          O cadastro do cliente vence todo dia {diaDoCadastro}, mas este contrato vence no dia {trackerContract.billing_day}. No boleto único, mensalidades em dias diferentes fazem o título vencer no dia mais comum entre elas; no empate, no mais cedo.
+                        </p>
+                      )}
+                      <p className="text-xs text-slate-500 dark:text-slate-400">O novo dia vale para as próximas cobranças. Títulos já gerados mantêm o vencimento.</p>
+                      {contractDayFeedback && <p role="status" className="text-xs text-emerald-700 dark:text-emerald-300">{contractDayFeedback}</p>}
                     </>
                   ) : <p>Peça a um administrador para alterar o plano deste contrato.</p>}
                 </div>

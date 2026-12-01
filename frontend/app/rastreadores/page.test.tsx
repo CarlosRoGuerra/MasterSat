@@ -187,3 +187,62 @@ describe('Troca de cliente pela edição do rastreador', () => {
     expect(tracker.imei).toBe('DES000005');
   });
 });
+
+describe('Dia do vencimento de um contrato existente', () => {
+  const contrato = { id: 20, tracker_id: 5, vehicle_id: 7, plan_id: 10, status: 'ativo', billing_day: 10 };
+
+  beforeEach(() => {
+    api.all.mockImplementation(async (path: string) => {
+      if (path.startsWith('/trackers')) return [tracker];
+      if (path === '/clients') return clients.map(c => ({ ...c, billing_day: 15 }));
+      if (path === '/vehicles') return vehicles;
+      throw new Error(`Requisição inesperada: ${path}`);
+    });
+    const original = api.fetch.getMockImplementation()!;
+    api.fetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path.startsWith('/contracts?')) return Promise.resolve([contrato]);
+      if (path === '/contracts/20' && options?.method === 'PUT') {
+        return Promise.resolve({ ...contrato, ...JSON.parse(String(options.body)) });
+      }
+      return original(path, options);
+    });
+  });
+
+  it('corrige o dia de uma placa migrada com dia diferente do cadastro', async () => {
+    const user = userEvent.setup();
+    const editor = await openEditor(user);
+    const dia = editor.getByRole('textbox', { name: 'Dia do vencimento' });
+    await waitFor(() => expect(dia).toHaveValue('10'));
+    expect(editor.getByText(/O cadastro do cliente vence todo dia 15, mas este contrato vence no dia 10/)).toBeInTheDocument();
+    const salvar = editor.getByRole('button', { name: 'Salvar dia' });
+    expect(salvar).toBeDisabled();
+
+    await user.clear(dia);
+    await user.type(dia, '15');
+    await user.click(salvar);
+
+    expect(await editor.findByText(/Vencimento alterado para todo dia 15/)).toBeInTheDocument();
+    expect(mutations()).toHaveLength(1);
+    expect(mutations()[0][0]).toBe('/contracts/20');
+    expect(JSON.parse(mutations()[0][1].body)).toEqual({ billing_day: 15 });
+    expect(editor.queryByText(/O cadastro do cliente vence todo dia/)).not.toBeInTheDocument();
+    expect(salvar).toBeDisabled();
+  });
+
+  it('não envia dia inválido', async () => {
+    const user = userEvent.setup();
+    const editor = await openEditor(user);
+    const dia = editor.getByRole('textbox', { name: 'Dia do vencimento' });
+    await waitFor(() => expect(dia).toHaveValue('10'));
+    await user.clear(dia);
+    await user.type(dia, '32');
+    expect(editor.getByRole('button', { name: 'Salvar dia' })).toBeDisabled();
+    expect(mutations()).toHaveLength(0);
+  });
+
+  it('só o administrador altera o dia', async () => {
+    auth.role = 'operacional';
+    const editor = await openEditor(userEvent.setup());
+    expect(editor.queryByRole('button', { name: 'Salvar dia' })).not.toBeInTheDocument();
+  });
+});

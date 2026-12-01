@@ -350,6 +350,28 @@ class TestUpdateContrato:
         assert r.status_code == 200
         assert r.json()["billing_day"] == 30
 
+    def test_billing_day_change_is_recorded_in_notes(self, http, db, contrato):
+        """A auditoria não guarda valores: o dia anterior fica na nota do contrato."""
+        contrato.notes = "Migrado do SGR"
+        db.commit()
+        r = http.put(f"{PREFIX}/{contrato.id}", json={"billing_day": 10})
+        assert r.status_code == 200
+        linhas = r.json()["notes"].splitlines()
+        assert linhas[0] == "Migrado do SGR"
+        assert linhas[1].startswith("Dia de vencimento 15 -> 10 em ")
+
+        mesmo_dia = http.put(f"{PREFIX}/{contrato.id}", json={"billing_day": 10, "notes": "Nota nova"})
+        assert mesmo_dia.json()["notes"] == "Nota nova"
+
+    def test_billing_day_change_reaches_next_closure(self, http, contrato):
+        """Placa migrada com o dia errado: corrigir o contrato muda o próximo fechamento."""
+        assert http.put(f"{PREFIX}/{contrato.id}", json={"billing_day": 10}).status_code == 200
+        r = http.get("/api/v1/billing-closure/simulate", params={"reference_month": "2025-06"})
+        assert r.status_code == 200, r.text
+        item = next(i for i in r.json()["items"] if i["contract_id"] == contrato.id)
+        assert item["billing_day"] == 10
+        assert item["due_date"] == "2025-06-10"
+
     def test_xss_in_notes(self, http, contrato):
         xss = "<img src=x onerror=alert(1)>"
         r = http.put(f"{PREFIX}/{contrato.id}", json={"notes": xss})

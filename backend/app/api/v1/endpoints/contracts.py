@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_roles
+from app.core.timezone import hoje
 from app.db.session import get_db
 from app.models.billing import Billing
 from app.models.client import Client
@@ -333,6 +334,12 @@ def update_item(item_id: int, payload: ContractUpdate, db: Session = Depends(get
         data['signed_at'] = date.today()
     if data.get('signed') is False:
         data['signed_at'] = None
+    novo_dia = data.get('billing_day')
+    if novo_dia is not None and novo_dia != obj.billing_day:
+        # A auditoria guarda quem alterou, mas não os valores; sem esta nota
+        # o dia anterior do contrato se perderia.
+        linha = f"Dia de vencimento {obj.billing_day or 'vazio'} -> {novo_dia} em {hoje():%d/%m/%Y}."
+        data['notes'] = '\n'.join(filter(None, [data.get('notes', obj.notes), linha]))
     for key, value in data.items():
         setattr(obj, key, value)
     db.commit()
