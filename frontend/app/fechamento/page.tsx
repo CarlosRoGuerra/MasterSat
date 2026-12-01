@@ -118,6 +118,18 @@ type Simulation = {
   grand_total: number;
   payer_boleto_formats: Record<number, string>;
   carne_renewal_blocks?: { payer_client_id: number; payer_name: string; contract_ids: number[]; reason: string }[];
+  /** Contratos e taxas fora do fechamento porque um cadastro foi excluído. */
+  pendencias_cadastro?: RegistryIssue[];
+};
+
+type RegistryIssue = {
+  tipo: 'contrato' | 'taxa_desinstalacao';
+  contract_id: number | null;
+  event_id: number | null;
+  client_id: number;
+  client_name: string | null;
+  vehicle_plate: string | null;
+  motivo: string;
 };
 
 type GenerateResult = {
@@ -806,6 +818,27 @@ export default function FechamentoPage() {
               ? 'Confira cada responsável, os veículos e as parcelas antes de gerar. O carnê reúne todos os veículos em um título por mês para cada responsável financeiro. Taxas e serviços deste fechamento entram somente na primeira parcela.'
               : 'Para clientes com boleto único, o fechamento reúne mensalidades, pró-rata, taxas e serviços em um título por responsável financeiro. O vencimento é o dia das mensalidades do responsável (taxas e serviços acompanham). O PDF do boleto traz todos os itens discriminados em anexo.'}
           </p>
+          {!!simulation.pendencias_cadastro?.length && (
+            <section aria-label="Itens fora do fechamento" className="mb-5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+              <p className="flex items-center gap-2 font-semibold">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                {simulation.pendencias_cadastro.length === 1
+                  ? '1 item ficou fora deste fechamento por cadastro excluído'
+                  : `${simulation.pendencias_cadastro.length} itens ficaram fora deste fechamento por cadastro excluído`}
+              </p>
+              <p className="mt-1">Nenhuma cobrança será gerada para eles até o cadastro ser corrigido. O restante do fechamento segue normalmente.</p>
+              <ul className="mt-2 list-disc space-y-1 pl-5">
+                {simulation.pendencias_cadastro.map(issue => (
+                  <li key={`${issue.tipo}-${issue.contract_id ?? ''}-${issue.event_id ?? ''}`}>
+                    {issue.tipo === 'taxa_desinstalacao' ? `Taxa de desinstalação #${issue.event_id}` : `Contrato #${issue.contract_id}`}
+                    {issue.client_name && ` · ${issue.client_name}`}
+                    {issue.vehicle_plate && ` · ${issue.vehicle_plate}`}
+                    {` — ${issue.motivo}`}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
           {simulation.carne_installments && (
             <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-800/40">
               <div className="text-sm text-slate-600 dark:text-slate-300">

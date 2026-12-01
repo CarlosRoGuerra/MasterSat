@@ -123,96 +123,169 @@ def test_partially_billed_active_charge_still_blocks_contract_delete(
     assert contrato.is_deleted is False
 
 
-def test_simulation_rejects_active_contract_with_deleted_vehicle(
+def _simulate(http) -> dict:
+    response = http.get(
+        f"{BILLING_CLOSURE_PREFIX}/simulate",
+        params={"reference_month": "2025-05"},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _pendencia_contrato(contrato, motivo: str) -> dict:
+    return {
+        "tipo": "contrato",
+        "contract_id": contrato.id,
+        "event_id": None,
+        "client_id": contrato.client_id,
+        "client_name": "João Silva",
+        "vehicle_plate": "ABC1D23",
+        "motivo": motivo,
+    }
+
+
+# Um cadastro removido tira só o contrato dele do fechamento (RT-01): antes a
+# prévia respondia 409 para todos os clientes.
+def test_simulation_skips_active_contract_with_deleted_vehicle(
     http, db, contrato, veiculo,
 ):
     veiculo.is_deleted = True
     db.commit()
 
-    response = http.get(
-        f"{BILLING_CLOSURE_PREFIX}/simulate",
-        params={"reference_month": "2025-05"},
-    )
+    body = _simulate(http)
 
-    assert response.status_code == 409
-    assert response.json() == {
-        "detail": f"Contrato #{contrato.id} referencia veículo removido #{veiculo.id}."
-    }
+    assert body["items"] == []
+    assert body["pendencias_cadastro"] == [_pendencia_contrato(
+        contrato, f"Contrato #{contrato.id} referencia veículo removido #{veiculo.id}.",
+    )]
 
 
-def test_simulation_rejects_active_contract_with_deleted_tracker(
+def test_simulation_skips_active_contract_with_deleted_tracker(
     http, db, contrato, rastreador_instalado,
 ):
     rastreador_instalado.is_deleted = True
     db.commit()
 
-    response = http.get(
-        f"{BILLING_CLOSURE_PREFIX}/simulate",
-        params={"reference_month": "2025-05"},
-    )
+    body = _simulate(http)
 
-    assert response.status_code == 409
-    assert response.json() == {
-        "detail": (
-            f"Contrato #{contrato.id} referencia rastreador removido "
-            f"#{rastreador_instalado.id}."
-        )
-    }
+    assert body["items"] == []
+    assert body["pendencias_cadastro"] == [_pendencia_contrato(
+        contrato,
+        f"Contrato #{contrato.id} referencia rastreador removido #{rastreador_instalado.id}.",
+    )]
 
 
-def test_simulation_rejects_active_contract_with_deleted_payer(
+def test_simulation_skips_active_contract_with_deleted_payer(
     http, db, contrato, outro_cliente,
 ):
     contrato.interveniente_client_id = outro_cliente.id
     outro_cliente.is_deleted = True
     db.commit()
 
-    response = http.get(
-        f"{BILLING_CLOSURE_PREFIX}/simulate",
-        params={"reference_month": "2025-05"},
-    )
+    body = _simulate(http)
 
-    assert response.status_code == 409
-    assert response.json() == {
-        "detail": (
-            f"Responsável financeiro #{outro_cliente.id} do contrato "
-            f"#{contrato.id} não está disponível."
-        )
-    }
+    assert body["items"] == []
+    assert body["pendencias_cadastro"] == [_pendencia_contrato(
+        contrato,
+        f"Responsável financeiro #{outro_cliente.id} do contrato #{contrato.id} não está disponível.",
+    )]
 
 
-def test_simulation_rejects_active_contract_with_deleted_plan(
+def test_simulation_skips_active_contract_with_deleted_plan(
     http, db, contrato, plan,
 ):
     plan.is_deleted = True
     db.commit()
 
-    response = http.get(
-        f"{BILLING_CLOSURE_PREFIX}/simulate",
-        params={"reference_month": "2025-05"},
-    )
+    body = _simulate(http)
 
-    assert response.status_code == 409
-    assert response.json() == {
-        "detail": f"Contrato #{contrato.id} referencia plano removido #{plan.id}."
-    }
+    assert body["items"] == []
+    assert body["pendencias_cadastro"] == [_pendencia_contrato(
+        contrato, f"Contrato #{contrato.id} referencia plano removido #{plan.id}.",
+    )]
 
 
-def test_simulation_rejects_active_contract_with_deleted_client(
+def test_simulation_skips_active_contract_with_deleted_client(
     http, db, contrato, cliente,
 ):
     cliente.is_deleted = True
     db.commit()
 
-    response = http.get(
-        f"{BILLING_CLOSURE_PREFIX}/simulate",
+    body = _simulate(http)
+
+    assert body["items"] == []
+    assert body["pendencias_cadastro"] == [_pendencia_contrato(
+        contrato, f"Contrato #{contrato.id} referencia cliente removido #{cliente.id}.",
+    )]
+
+
+def test_deleted_client_does_not_block_closure_of_other_clients(
+    http, db, contrato, cliente, outro_cliente, plan,
+):
+    """Caso de produção de 01/12/2026: contrato #13 do cliente removido #1."""
+    outro_contrato = Contract(
+        client_id=outro_cliente.id,
+        plan_id=plan.id,
+        start_date=date(2024, 1, 15),
+        status="ativo",
+        billing_day=15,
+    )
+    db.add(outro_contrato)
+    cliente.is_deleted = True
+    db.commit()
+
+    body = _simulate(http)
+    assert [item["contract_id"] for item in body["items"]] == [outro_contrato.id]
+    assert [p["contract_id"] for p in body["pendencias_cadastro"]] == [contrato.id]
+
+    # A tela manda a seleção exata; um contrato que virou pendência depois da
+    # prévia continua fora, sem derrubar a geração dos demais.
+    response = http.post(
+        f"{BILLING_CLOSURE_PREFIX}/generate",
+        params={"reference_month": "2025-05", "contract_ids": [outro_contrato.id, contrato.id]},
+    )
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["generated"] == 1
+    assert [p["contract_id"] for p in payload["pendencias_cadastro"]] == [contrato.id]
+    assert {b.contract_id for b in db.query(Billing).all()} == {outro_contrato.id}
+
+
+def test_uninstall_fee_with_deleted_payer_is_left_out_without_blocking(
+    http, db, contrato, uninstall_event, outro_cliente,
+):
+    uninstall_event.payer_client_id = outro_cliente.id
+    outro_cliente.is_deleted = True
+    db.commit()
+
+    body = _simulate(http)
+
+    assert body["uninstall_events"] == []
+    assert [item["contract_id"] for item in body["items"]] == [contrato.id]
+    assert body["pendencias_cadastro"] == [{
+        "tipo": "taxa_desinstalacao",
+        "contract_id": contrato.id,
+        "event_id": uninstall_event.id,
+        "client_id": contrato.client_id,
+        "client_name": "João Silva",
+        "vehicle_plate": "ABC1D23",
+        "motivo": (
+            f"Responsável financeiro #{outro_cliente.id} do evento "
+            f"#{uninstall_event.id} não está disponível."
+        ),
+    }]
+
+    response = http.post(
+        f"{BILLING_CLOSURE_PREFIX}/generate",
         params={"reference_month": "2025-05"},
     )
 
-    assert response.status_code == 409
-    assert response.json() == {
-        "detail": f"Contrato #{contrato.id} referencia cliente removido #{cliente.id}."
-    }
+    assert response.status_code == 200, response.text
+    assert response.json()["uninstall_events_processed"] == 0
+    db.refresh(uninstall_event)
+    assert uninstall_event.billing_id is None
+    assert uninstall_event.status == "pending"
 
 
 def test_deleted_contract_is_ignored_by_recurring_closure(http, db, contrato):

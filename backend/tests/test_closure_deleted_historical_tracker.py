@@ -107,7 +107,18 @@ def test_final_prorata_still_rejects_deleted_financial_relations(
     relations[deleted_relation].is_deleted = True
     db.commit()
 
-    response = http.get(PREFIX + '/simulate', params={'service_month': '2026-10'})
+    params = {'service_month': '2026-10'}
+    response = http.get(PREFIX + '/simulate', params=params)
 
-    assert response.status_code == 409, response.text
+    # O pró-rata final continua sem cobrança, mas só ele fica de fora (RT-01):
+    # a prévia dos demais clientes não é mais derrubada.
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data['items'] == []
+    assert [(p['tipo'], p['contract_id']) for p in data['pendencias_cadastro']] == [
+        ('contrato', final_contract.id),
+    ]
+    generated = http.post(PREFIX + '/generate', params={**params, 'contract_ids': final_contract.id})
+    assert generated.status_code == 200, generated.text
+    assert generated.json()['generated'] == 0
     assert db.query(Billing).count() == 0

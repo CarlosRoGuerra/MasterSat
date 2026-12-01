@@ -25,11 +25,11 @@ from app.services.billing_closure.carne import (
 )
 from app.services.billing_closure.recurring import (
     _billing_due_in_month,
+    _contract_registry_issue,
     _first_cycle_charge_items,
     _ja_teve_mensalidade_antes,
     _locked_contracts,
     _prorata_fields,
-    _validate_contract_relationships,
     _validate_locked_contract_for_closure,
 )
 from app.services.billing_closure.shared import _lock_competencia, clientes_da_forma
@@ -136,10 +136,16 @@ def simulate_closure(
         ).in_(clientes_da_forma(forma_cobranca)))
 
     items = []
+    # Contratos e taxas que ficam fora porque um cadastro foi excluído. Um
+    # cadastro removido não pode interromper o fechamento dos demais clientes.
+    pendencias_cadastro: list[dict] = []
     for contract, client, plan, vehicle, tracker, interveniente in query.all():
-        _validate_contract_relationships(
+        pendencia = _contract_registry_issue(
             contract, client, plan, vehicle, tracker, interveniente,
         )
+        if pendencia:
+            pendencias_cadastro.append(pendencia)
+            continue
         due_date = _billing_due_in_month(contract, plan, reference_month)
         if due_date is None:
             continue
@@ -250,10 +256,13 @@ def simulate_closure(
         ).in_(clientes_da_forma(forma_cobranca)))
 
     for contract, client, plan, vehicle, tracker, interveniente in final_query.all():
-        _validate_contract_relationships(
+        pendencia = _contract_registry_issue(
             contract, client, plan, vehicle, tracker, interveniente,
             allow_deleted_tracker=True,
         )
+        if pendencia:
+            pendencias_cadastro.append(pendencia)
+            continue
         uninstall_date = contract.uninstalled_at
         if uninstall_date < contract.start_date:
             continue
@@ -320,12 +329,27 @@ def simulate_closure(
     uninstall_events = _pending_uninstall_events_for_month(
         db, activity_month, filter_type, client_id, forma_cobranca=forma_cobranca,
     )
+    payer_ids_by_event: dict[int, int] = {}
+    for event in uninstall_events:
+        try:
+            payer_ids_by_event[event.id] = _uninstall_event_payer_client_id(db, event)
+        except ValueError as exc:
+            # Responsável financeiro excluído: só esta taxa fica de fora.
+            # A geração processa apenas eventos da prévia, então ela não entra.
+            event_client = db.get(Client, event.client_id)
+            event_vehicle = db.get(Vehicle, event.vehicle_id) if event.vehicle_id else None
+            pendencias_cadastro.append({
+                'tipo': 'taxa_desinstalacao',
+                'contract_id': event.contract_id,
+                'event_id': event.id,
+                'client_id': event.client_id,
+                'client_name': event_client.name if event_client else None,
+                'vehicle_plate': event_vehicle.plate if event_vehicle else None,
+                'motivo': str(exc),
+            })
+    uninstall_events = [event for event in uninstall_events if event.id in payer_ids_by_event]
     uninstall_amounts = {
         event.id: uninstall_fee_for_event(db, event)[0]
-        for event in uninstall_events
-    }
-    payer_ids_by_event = {
-        event.id: _uninstall_event_payer_client_id(db, event)
         for event in uninstall_events
     }
     totals_by_payer: dict[int, Decimal] = defaultdict(lambda: Decimal('0.00'))
@@ -405,6 +429,7 @@ def simulate_closure(
         'total_services': round(total_services, 2),
         'grand_total': round(total_amount + total_uninstall + total_services, 2),
         'payer_boleto_formats': payer_formats,
+        'pendencias_cadastro': pendencias_cadastro,
     }
 
 
@@ -976,6 +1001,7 @@ def execute_closure(
         'services_already_billed': services_already_billed,
         'total_services_amount': total_services_amount,
         'grand_total': round(total_mensalidades + total_uninstall_amount + total_services_amount, 2),
+        'pendencias_cadastro': simulation['pendencias_cadastro'],
     }
 
 

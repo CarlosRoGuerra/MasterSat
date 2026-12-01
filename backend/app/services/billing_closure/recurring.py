@@ -175,6 +175,41 @@ def _validate_contract_relationships(
         )
 
 
+def _contract_registry_issue(
+    contract: Contract,
+    client: Client | None,
+    plan: Plan | None,
+    vehicle: Vehicle | None,
+    tracker: Tracker | None,
+    interveniente: Client | None,
+    *,
+    allow_deleted_tracker: bool = False,
+) -> dict | None:
+    """Pendência de cadastro que tira UM contrato do fechamento.
+
+    Antes, um único contrato ativo de cliente excluído fazia a prévia
+    responder 409 para todos os clientes (RT-01; produção em 01/12/2026). A
+    falha continua fechada, mas por contrato: ele não é cobrado e aparece
+    na prévia para alguém encerrar o contrato ou restaurar o cadastro.
+    """
+    try:
+        _validate_contract_relationships(
+            contract, client, plan, vehicle, tracker, interveniente,
+            allow_deleted_tracker=allow_deleted_tracker,
+        )
+    except ValueError as exc:
+        return {
+            'tipo': 'contrato',
+            'contract_id': contract.id,
+            'event_id': None,
+            'client_id': contract.client_id,
+            'client_name': client.name if client else None,
+            'vehicle_plate': vehicle.plate if vehicle else None,
+            'motivo': str(exc),
+        }
+    return None
+
+
 def _locked_contracts(db: Session, contract_ids: set[int]) -> dict[int, Contract]:
     """Trava, em ordem estável, somente contratos usados nesta geração."""
     if not contract_ids:
