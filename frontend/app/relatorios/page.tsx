@@ -15,8 +15,9 @@ import { Table, TableHead, Th, TableBody, Tr, Td } from '@/components/ui/table';
 import { EmptyState, Skeleton } from '@/components/ui/empty-state';
 import { ExportButton } from '@/components/ui/export-button';
 import { ErrorBanner } from '@/components/ui/error-banner';
+import { ClientAutocomplete } from '@/components/ui/client-autocomplete';
 import { RevenueChart } from '@/components/ui/revenue-chart';
-import { apiFetch, API_URL } from '@/lib/api';
+import { apiFetch, apiFetchList, API_URL } from '@/lib/api';
 import { FILTROS_FORMA_COBRANCA } from '@/lib/forma-cobranca';
 import { useAuthGuard } from '@/lib/use-auth-guard';
 import { ROUTE_ROLES } from '@/lib/route-roles';
@@ -79,6 +80,7 @@ type DelinquencyStatus = {
 };
 
 type Preset = 'mes' | 'tri' | 'ano' | 'custom';
+type ClientOption = { id: number; name: string; cpf_cnpj?: string; trade_name?: string | null };
 
 /* ── Helpers ───────────────────────────────────────────────────────────── */
 const fmt = (v: number) =>
@@ -164,6 +166,41 @@ export default function RelatoriosPage() {
   const [relSituacao, setRelSituacao] = useState('paga');
   const [relPeriodoPor, setRelPeriodoPor] = useState('pagamento');
   const [relForma, setRelForma] = useState('');
+  const [relCliente, setRelCliente] = useState('');
+  const [relClientes, setRelClientes] = useState<ClientOption[]>([]);
+  const [relTodoPeriodo, setRelTodoPeriodo] = useState(false);
+  // O que ainda não foi pago não tem data de pagamento: filtrar por ela zeraria o relatório.
+  const relSoVencimento = ['aberta', 'pendente', 'vencida'].includes(relSituacao);
+  const relPor = relSoVencimento ? 'vencimento' : relPeriodoPor;
+
+  const buscarClientes = useCallback(async (term: string) => {
+    if (!token) return [];
+    const achados = await apiFetchList<ClientOption>(
+      `/clients?search=${encodeURIComponent(term)}&limit=50&sort=name&direction=asc`, {}, token,
+    );
+    // Guarda os já achados: o cliente escolhido continua visível ao pesquisar outro nome.
+    setRelClientes(atual => {
+      const ids = new Set(atual.map(c => c.id));
+      return [...atual, ...achados.filter(c => !ids.has(c.id))];
+    });
+    return achados;
+  }, [token]);
+
+  function escolherCliente(id: string) {
+    setRelCliente(id);
+    // "Tudo que ele deve/pagou" não cabe no período da tela, que termina hoje.
+    setRelTodoPeriodo(Boolean(id));
+  }
+
+  function gerarRelatorioCobrancas(fmtArquivo: 'csv' | 'pdf') {
+    if (!token) return;
+    const p = new URLSearchParams({ fmt: fmtArquivo, situacao: relSituacao, periodo_por: relPor });
+    if (!relTodoPeriodo) { p.set('date_from', dateFrom); p.set('date_to', dateTo); }
+    if (relCliente) p.set('client_id', relCliente);
+    if (relForma) p.set('forma_cobranca', relForma);
+    abrirExport(token, `exports/billings-report?${p}`, fmtArquivo === 'csv' ? 'relatorio-cobrancas.csv' : undefined)
+      .catch(e => setError(e instanceof Error ? e.message : 'Erro ao gerar o relatório'));
+  }
 
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
@@ -413,25 +450,38 @@ export default function RelatoriosPage() {
         </div>
         <p className="mb-4 text-xs text-slate-500 dark:text-slate-400">
           Ex.: quais clientes <strong>pagaram</strong> entre dois dias — escolha “Pagas” e filtre por data de pagamento.
+          Para o extrato de um cliente, escolha o <strong>cliente</strong> e a situação.
         </p>
+        <div className="mb-3 max-w-xl">
+          <span className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400">Cliente (responsável financeiro)</span>
+          <ClientAutocomplete
+            clients={relClientes}
+            value={relCliente}
+            onChange={escolherCliente}
+            searchClients={buscarClientes}
+            placeholder="Todos — busque por nome ou CPF/CNPJ"
+          />
+        </div>
         <div className="flex flex-wrap items-end gap-3">
           <label className="text-sm">
             <span className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400">Situação</span>
             <select
               value={relSituacao}
               onChange={(e) => setRelSituacao(e.target.value)}
-              className="w-44 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900"
+              className="w-64 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900"
             >
               <option value="paga">Pagas (baixadas)</option>
-              <option value="pendente">Em aberto</option>
-              <option value="vencida">Vencidas</option>
+              <option value="aberta">Em aberto (a vencer e vencidas)</option>
+              <option value="pendente">Só a vencer</option>
+              <option value="vencida">Só vencidas</option>
               <option value="todas">Todas</option>
             </select>
           </label>
           <label className="text-sm">
             <span className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400">Filtrar período por</span>
             <select
-              value={relPeriodoPor}
+              value={relPor}
+              disabled={relSoVencimento}
               onChange={(e) => setRelPeriodoPor(e.target.value)}
               className="w-48 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900"
             >
@@ -450,26 +500,18 @@ export default function RelatoriosPage() {
               {FILTROS_FORMA_COBRANCA.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
             </select>
           </label>
-          <p className="pb-2 text-xs text-slate-500">
-            Período: {fmtDate(dateFrom)} – {fmtDate(dateTo)}
-          </p>
+          <div className="pb-2 text-xs text-slate-500">
+            <label className="flex items-center gap-1.5">
+              <input type="checkbox" checked={relTodoPeriodo} onChange={(e) => setRelTodoPeriodo(e.target.checked)} />
+              Todo o período
+            </label>
+            {!relTodoPeriodo && <p className="mt-1">Período: {fmtDate(dateFrom)} – {fmtDate(dateTo)}</p>}
+          </div>
           <div className="ml-auto flex items-center gap-2">
-            <Button
-              variant="secondary"
-              onClick={() => token && abrirExport(
-                token,
-                `exports/billings-report?fmt=csv&situacao=${relSituacao}&periodo_por=${relPeriodoPor}&date_from=${dateFrom}&date_to=${dateTo}${relForma ? `&forma_cobranca=${relForma}` : ''}`,
-                'relatorio-cobrancas.csv',
-              ).catch(e => setError(e instanceof Error ? e.message : 'Erro ao gerar o relatório'))}
-            >
+            <Button variant="secondary" onClick={() => gerarRelatorioCobrancas('csv')}>
               <Download className="h-4 w-4" /> CSV
             </Button>
-            <Button
-              onClick={() => token && abrirExport(
-                token,
-                `exports/billings-report?fmt=pdf&situacao=${relSituacao}&periodo_por=${relPeriodoPor}&date_from=${dateFrom}&date_to=${dateTo}${relForma ? `&forma_cobranca=${relForma}` : ''}`,
-              ).catch(e => setError(e instanceof Error ? e.message : 'Erro ao gerar o relatório'))}
-            >
+            <Button onClick={() => gerarRelatorioCobrancas('pdf')}>
               <FileText className="h-4 w-4" /> Gerar PDF
             </Button>
           </div>

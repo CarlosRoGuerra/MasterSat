@@ -16,7 +16,7 @@ import re
 from datetime import date
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
@@ -332,6 +332,8 @@ def _agrupar_boletos_sgr(linhas: list[dict]) -> list[dict]:
             'valor_pago': round(sum(g['valor_pago'] for g in grupo), 2),
             'situacao': situacoes.pop() if len(situacoes) == 1 else 'parcial',
             'forma': ', '.join(sorted({g['forma'] for g in grupo if g['forma']})),
+            # O título é por placa; o boleto agrupado não é só da primeira.
+            'descricao': f'Boleto SGR {ln["numero"]} ({len(grupo)} cobranças)' if ln.get('numero') else '',
         })
     return saida
 
@@ -374,7 +376,8 @@ def _numero_do_boleto(b: Billing, nosso_numero_ailos: str | None, nosso_numero_c
 
 def _billings_report_pdf(linhas, situacao: str, periodo_por: str,
                          date_from: date | None, date_to: date | None,
-                         forma_cobranca: str | None = None) -> StreamingResponse:
+                         forma_cobranca: str | None = None,
+                         cliente: Client | None = None) -> StreamingResponse:
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib.styles import getSampleStyleSheet
@@ -388,7 +391,7 @@ def _billings_report_pdf(linhas, situacao: str, periodo_por: str,
                             title='Relatório de Cobranças — MasterSat')
     styles = getSampleStyleSheet()
     titulo = {
-        'paga': 'Cobranças Pagas', 'pendente': 'Cobranças em Aberto',
+        'paga': 'Cobranças Pagas', 'aberta': 'Cobranças em Aberto', 'pendente': 'Cobranças a Vencer',
         'vencida': 'Cobranças Vencidas', 'cancelada': 'Cobranças Canceladas',
     }.get(situacao, 'Cobranças')
     por = 'pagamento' if periodo_por == 'pagamento' else 'vencimento'
@@ -398,24 +401,34 @@ def _billings_report_pdf(linhas, situacao: str, periodo_por: str,
     elems = [
         Paragraph(f'MASTERSAT — Relatório de {titulo}', styles['Title']),
         Paragraph(f'Emitido em {date.today().strftime("%d/%m/%Y")}', styles['Normal']),
-        Paragraph(f'<b>PERÍODO DE {de} ATÉ {ate}</b> (por data de {por})', styles['Normal']),
+        Paragraph(
+            f'<b>PERÍODO DE {de} ATÉ {ate}</b> (por data de {por})' if date_from or date_to
+            else '<b>TODO O PERÍODO</b>',
+            styles['Normal'],
+        ),
     ]
     if forma_cobranca:
         elems.append(Paragraph(
             f'Forma de cobrança: <b>{_FORMA_COBRANCA_LABEL.get(forma_cobranca, forma_cobranca)}</b>',
             styles['Normal'],
         ))
-    elems.append(Spacer(1, 8))
 
     from reportlab.lib.styles import ParagraphStyle
     from xml.sax.saxutils import escape
 
+    if cliente:
+        documento = f' — CPF/CNPJ {escape(cliente.cpf_cnpj)}' if cliente.cpf_cnpj else ''
+        elems.append(Paragraph(f'Cliente: <b>{escape(cliente.name or "")}</b>{documento}', styles['Normal']))
+    elems.append(Spacer(1, 8))
+
     # Nome longo de cliente quebra dentro da célula em vez de invadir a vizinha.
     celula = ParagraphStyle('celula', parent=styles['Normal'], fontSize=8, leading=9.5)
-    header = ['Cliente', 'Nº do Boleto', 'Vencimento', 'Pagamento', 'Valor', 'Valor Pago', 'Situação']
+    # De um cliente só, o nome já está no topo: a coluna passa a dizer o que é a cobrança.
+    header = ['Referente a' if cliente else 'Cliente',
+              'Nº do Boleto', 'Vencimento', 'Pagamento', 'Valor', 'Valor Pago', 'Situação']
     data = [header]
     grupos = _agrupar_cobrancas_por_cliente(linhas) if situacao == 'paga' else [linhas]
-    if situacao == 'paga':
+    if situacao == 'paga' and not cliente:
         elems.append(Paragraph(
             f'<b>Agrupado por cliente</b> — {len(grupos)} cliente(s), {len(linhas)} boleto(s)',
             styles['Normal'],
@@ -429,7 +442,8 @@ def _billings_report_pdf(linhas, situacao: str, periodo_por: str,
         inicios.append(len(data))
         for ln in grupo:
             data.append([
-                Paragraph(escape(ln['cliente'] or ''), celula), Paragraph(escape(ln['numero']), celula),
+                Paragraph(escape((ln['descricao'] if cliente else ln['cliente']) or ''), celula),
+                Paragraph(escape(ln['numero']), celula),
                 ln['vencimento'].strftime('%d/%m/%Y') if ln['vencimento'] else '',
                 ln['pagamento'].strftime('%d/%m/%Y') if ln['pagamento'] else '—',
                 _brl(ln['valor']), _brl(ln['valor_pago']) if ln['valor_pago'] else '—',
@@ -488,7 +502,7 @@ def _billings_report_pdf(linhas, situacao: str, periodo_por: str,
 @router.get('/billings-report')
 def export_billings_report(
     fmt: str = Query(default='pdf', pattern='^(csv|xlsx|pdf)$'),
-    situacao: str = Query(default='paga', pattern='^(paga|pendente|vencida|cancelada|todas)$'),
+    situacao: str = Query(default='paga', pattern='^(paga|aberta|pendente|vencida|cancelada|todas)$'),
     periodo_por: str = Query(default='pagamento', pattern='^(pagamento|vencimento)$',
                              description='Qual data o período filtra'),
     date_from: date | None = None,
@@ -510,6 +524,13 @@ def export_billings_report(
     """
     campo = Billing.payment_date if periodo_por == 'pagamento' else Billing.due_date
 
+    cliente_filtro = None
+    if client_id:
+        cliente_filtro = db.get(Client, client_id)
+        # Sem isso sairia um relatório vazio, que se lê como "não deve nada".
+        if not cliente_filtro or cliente_filtro.is_deleted:
+            raise HTTPException(status_code=404, detail='Cliente não encontrado')
+
     query = (
         db.query(
             Billing, Client.name.label('cliente'),
@@ -526,7 +547,9 @@ def export_billings_report(
         ))
         .filter(Billing.is_deleted.is_(False), Client.is_deleted.is_(False))
     )
-    if situacao != 'todas':
+    if situacao == 'aberta':  # tudo que falta pagar: a vencer e vencidas
+        query = query.filter(Billing.status.in_((BillingStatus.PENDING, BillingStatus.OVERDUE)))
+    elif situacao != 'todas':
         query = query.filter(Billing.status == BillingStatus(situacao))
     if client_id:
         query = query.filter(
@@ -548,6 +571,7 @@ def export_billings_report(
         {
             'cliente_id': b.payer_client_id or b.client_id,
             'cliente': cliente,
+            'descricao': b.title or b.period_label or '',
             'numero': _numero_do_boleto(b, nn_ailos, nn_cnab),
             'vencimento': b.due_date,
             'pagamento': b.payment_date,
@@ -571,7 +595,8 @@ def export_billings_report(
         linhas = [ln for grupo in _agrupar_cobrancas_por_cliente(linhas) for ln in grupo]
 
     if fmt == 'pdf':
-        return _billings_report_pdf(linhas, situacao, periodo_por, date_from, date_to, forma_cobranca)
+        return _billings_report_pdf(linhas, situacao, periodo_por, date_from, date_to, forma_cobranca,
+                                    cliente_filtro)
 
     headers = ['Cliente', 'Nº do Boleto', 'Vencimento', 'Pagamento', 'Valor', 'Valor Pago',
                'Situação', 'Forma de Pagamento']
